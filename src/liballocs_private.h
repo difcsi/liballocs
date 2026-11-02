@@ -83,7 +83,7 @@ const char *format_symbolic_address_into(const void *addr, char *buf, size_t buf
 #include "pageindex.h"
 
 /* FIXME: 'mappings' should probably be a flexible array member. */
-#define MAPPING_SEQUENCE_MAX_LEN 8
+#define MAPPING_SEQUENCE_MAX_LEN 32
 struct mapping_sequence
 {
 	void *begin;
