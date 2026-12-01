@@ -47,6 +47,44 @@ open Cil
 open Hashtbl
 module NamedTypeMap = Map.Make(String)
 
+(* CIL's machine model is fixed when CIL is built, probed from the compiler it
+ * was configured with (gcc). Among much else it says which _FloatN types the
+ * lexer takes for keywords. Under CC_IS_CLANG what we parse was preprocessed by
+ * clang, which has none of _Float32, _Float32x, _Float64, _Float64x, _Float128;
+ * glibc's <bits/floatn.h> therefore declares them itself, e.g.
+ * "typedef float _Float32;", and CIL rejects that ("Invalid combination of type
+ * specifiers") for as long as it takes the name for a keyword. So say that the
+ * compiler lacks them, and they lex as the identifiers the typedefs need.
+ *
+ * This runs as the plugin is loaded, which is ahead of Cil.initCIL, where the
+ * model is chosen. A model given with --envmachine is parsed later, and wins.
+ * The older CIL read the same variable to the same end (gnucDialectVersion).
+ *
+ * The other half is the way out. CIL has one 128-bit float kind, which both
+ * __float128 and _Float128 lex to, and prints it as _Float128 whatever the
+ * model says; clang then meets "typedef _Float128 _Float128;" where the header
+ * had "typedef __float128 _Float128;". Print the spelling clang does have. *)
+class clangCilPrinterClass = object (self)
+  inherit defaultCilPrinterClass as super
+  method! pType nameOpt () t =
+    match t with
+    | TFloat ((FFloat128 | FComplexFloat128) as fk, a) ->
+        Pretty.(text (if fk = FFloat128 then "__float128" else "_Complex __float128")
+          ++ self#pAttrs () a
+          ++ text " "
+          ++ (match nameOpt with None -> nil | Some d -> d))
+    | _ -> super#pType nameOpt () t
+end
+
+let () =
+  if Sys.getenv_opt "CC_IS_CLANG" <> None then begin
+    envMachine := Some { Machdep.gcc with
+      Machdep.have_float32  = false; have_float32x = false;
+              have_float64  = false; have_float64x = false;
+              have_float128 = false };
+    printerForMaincil := new clangCilPrinterClass
+  end
+
 let list_empty l = not (List.exists (fun x -> true) l)
 
 let expToString e      = (Pretty.sprint 80 (Pretty.dprintf "%a" d_exp e))
