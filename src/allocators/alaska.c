@@ -153,7 +153,7 @@ struct alaska_site_entry
 {
 	void *base;        /* object base; NULL == empty slot */
 	const void *site;  /* recorded allocation site (caller PC) */
-	unsigned long size; /* caller-requested size in bytes (0 == unknown) */
+	unsigned long size; /* caller-requested size in bytes (may be 0: halloc(0)) */
 };
 
 static struct alaska_site_entry alaska_site_table[ALASKA_SITE_TABLE_SIZE];
@@ -366,11 +366,13 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *maybe_bigalloc
 		goto out;
 	}
 	/* Prefer the caller's recorded *requested* size (exact array lengths); fall
-	 * back to Alaska's rounded-up size class for un-recorded objects. */
+	 * back to Alaska's rounded-up size class for un-recorded objects. A recorded
+	 * size of zero is an answer like any other: it is what halloc(0) asked for,
+	 * and the object is an empty array, as malloc(0)'s is. */
 	const void *site = NULL;
 	unsigned long rec_size = 0;
 	_Bool recorded = alaska_lookup_object(base, &site, &rec_size);
-	unsigned long size = (recorded && rec_size) ? rec_size : pf_alaska_object_size(base);
+	unsigned long size = recorded ? rec_size : pf_alaska_object_size(base);
 
 	if (out_base) *out_base = base;
 	if (out_size) *out_size = size;
