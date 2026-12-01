@@ -118,10 +118,10 @@ let trapPtrWrites file =
        * after the copy means the delref of the dest slot's old value is keyed by
        * the (fresh) dest field address and is a harmless no-op, while the addref
        * of the copied-in value keeps the pointee alive. *)
-      | Call (ret, (Lval (Var f, NoOffset) as fexp), ([dest; src; n] as args), l)
+      | Call (ret, (Lval (Var f, NoOffset) as fexp), ([dest; src; n] as args), l, el)
           when isMemCopyName f.vname ->
-          ChangeTo [ Call (ret, fexp, args, l);
-                     Call (None, Lval (var notifyCopyFun), [dest; src; n], l) ]
+          ChangeTo [ Call (ret, fexp, args, l, el);
+                     Call (None, Lval (var notifyCopyFun), [dest; src; n], l, el) ]
       | Set (lv, _, _, _) | Call (Some lv, _, _, _, _) when not (lvNeedTrapCalls lv) ->
           SkipChildren
       | Set(lv, Lval rv, l, _) ->
