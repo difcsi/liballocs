@@ -47,6 +47,23 @@ int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delre
 	return id;
 }
 
+/* The leaf allocator for obj, as __liballocs_leaf_allocator_for, except that a
+ * miss is not final. The object may live in a lazily-indexed region (e.g.
+ * Alaska's heap, which is only claimed as a bigalloc on first query); trigger
+ * the same lazy claim __liballocs_get_alloc_info does, then retry. Everything
+ * here that asks about an object goes through this: any of them can be the
+ * first to touch a freshly-allocated handle's page, and without the claim it is
+ * a silent no-op -- a policy that is not attached, a copy whose pointers are not
+ * counted, a free that is not noticed. */
+static inline struct allocator *leaf_allocator_claiming(const void *obj,
+		struct big_allocation **out_bigalloc)
+{
+	struct allocator *a = __liballocs_leaf_allocator_for(obj, out_bigalloc);
+	if (!a && __liballocs_notify_unindexed_address(obj))
+		a = __liballocs_leaf_allocator_for(obj, out_bigalloc);
+	return a;
+}
+
 static inline INSERT_TYPE *get_lifetime_insert_info(const void *obj,
 		const void **out_allocstart, void (**out_free_fn)(struct allocated_chunk *))
 {
@@ -54,16 +71,7 @@ static inline INSERT_TYPE *get_lifetime_insert_info(const void *obj,
 		return NULL;
 
 	struct big_allocation *maybe_the_allocation;
-	struct allocator *a = __liballocs_leaf_allocator_for(obj, &maybe_the_allocation);
-	if (!a)
-	{
-		/* The object may live in a lazily-indexed region (e.g. Alaska's heap, which
-		 * is only claimed as a bigalloc on first query). Trigger the same lazy claim
-		 * __liballocs_get_alloc_info does, then retry -- otherwise attaching/detaching
-		 * a policy on a freshly-allocated handle is a silent no-op. */
-		if (__liballocs_notify_unindexed_address(obj))
-			a = __liballocs_leaf_allocator_for(obj, &maybe_the_allocation);
-	}
+	struct allocator *a = leaf_allocator_claiming(obj, &maybe_the_allocation);
 	if (!a || !ALLOCATOR_HANDLE_LIFETIME_INSERT(a)) return NULL;
 
 	void *allocstart;
@@ -225,7 +233,7 @@ static unsigned long notify_copy_for_type(void *dest, const void *src, unsigned 
 static struct uniqtype *try_get_alloc_type(void *obj)
 {
 	struct big_allocation *maybe_the_allocation;
-	struct allocator *a = __liballocs_leaf_allocator_for(obj, &maybe_the_allocation);
+	struct allocator *a = leaf_allocator_claiming(obj, &maybe_the_allocation);
 	if (!a) return NULL;
 
 	// HACK: We want to avoid generating unrecognized heap alloc site errors
@@ -272,7 +280,7 @@ void __notify_free(void *dest)
 	 * must bound the walk by the chunk's caller-usable size (get_info's out_size);
 	 * otherwise notify_copy_for_type walks ~4GB of arbitrary heap. */
 	struct big_allocation *maybe_the_allocation;
-	struct allocator *a = __liballocs_leaf_allocator_for(dest, &maybe_the_allocation);
+	struct allocator *a = leaf_allocator_claiming(dest, &maybe_the_allocation);
 	if (!a) return;
 	unsigned unrecognized_heap_alloc_site_count =
 		__liballocs_unrecognised_heap_alloc_sites.count;
