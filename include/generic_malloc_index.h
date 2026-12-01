@@ -773,10 +773,12 @@ liballocs_err_t __generic_malloc_get_info(struct allocator *a, sizefn_t *sizefn,
 		/* Promoted allocation: we already have the metadata. */
 		base = maybe_the_allocation->begin;
 		caller_usable_size = (char*) maybe_the_allocation->end - (char*) maybe_the_allocation->begin;
-		/* [begin, end) already excludes the insert, so it sits at
-		 * base + caller_usable_size; adding sizeof(INSERT_TYPE) would point past
-		 * the trailer into the next chunk's metadata. */
-		heap_info = insert_for_chunk_and_caller_usable_size(base, caller_usable_size);
+		/* The bigalloc spans the caller's *requested* size (see the promotion in
+		 * __generic_malloc_index_insert), which is what we report as the size. The
+		 * insert is not at its end: it sits at the end of the allocator's usable
+		 * size, usually further on (mmap'd chunks are page-rounded). Find it the
+		 * way the insert path did; base + (end - begin) is slack, or user data. */
+		heap_info = insert_for_chunk(base, sizefn);
 	}
 	else
 	{
