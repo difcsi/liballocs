@@ -485,6 +485,7 @@ void __alaska_allocator_forget_object(void *base);
  * __current_allocsite and the exact size to that object. */
 void __liballocs_notify_alaska_alloc(void *backing_base, unsigned long requested_size);
 void __liballocs_notify_alaska_free(void *backing_base);
+void __liballocs_notify_alaska_realloc(void *old_base, void *new_base, unsigned long requested_size);
 
 _Bool __mmap_allocator_is_initialized(void) __attribute__((visibility("hidden")));
 _Bool __mmap_allocator_notify_unindexed_address(const void *ptr);
