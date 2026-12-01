@@ -296,6 +296,30 @@ void __liballocs_notify_alaska_alloc(void *backing_base, unsigned long requested
 #endif
 }
 
+/* A handle was resized and kept: hrealloc() gave it a new backing, of
+ * `requested_size` bytes, at `new_base` (which may be `old_base`). The record
+ * follows the object. Nothing is done to the trailing insert: Alaska carries it
+ * across with the data, lifetime policies and all, which is the point of keeping
+ * the handle.
+ *
+ * The object takes the realloc site's type, as a malloc chunk does on realloc,
+ * when that site has one. A site that says nothing -- `hrealloc(p, 1024)`, or a
+ * caller that allocscc did not instrument -- leaves the object the type it had. */
+void __liballocs_notify_alaska_realloc(void *old_base, void *new_base,
+	unsigned long requested_size)
+{
+	if (!new_base) return;
+	const void *site = __current_allocsite;
+	if (site)
+	{
+		struct allocsite_entry *entry = __liballocs_find_allocsite_entry_at(site);
+		if (!entry || !entry->uniqtype) site = NULL;
+	}
+	if (!site && old_base) alaska_lookup_object(old_base, &site, NULL);
+	if (old_base && old_base != new_base) __alaska_allocator_forget_object(old_base);
+	__alaska_allocator_record_object(new_base, site, requested_size);
+}
+
 /* Is `base` a huge object? Huge objects live in their own mmap, outside Alaska's
  * one permanent sized-heap reservation [heap_start, heap_start+heap_size). */
 static _Bool alaska_is_huge_base(void *base)
@@ -372,7 +396,19 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *maybe_bigalloc
 	const void *site = NULL;
 	unsigned long rec_size = 0;
 	_Bool recorded = alaska_lookup_object(base, &site, &rec_size);
-	unsigned long size = recorded ? rec_size : pf_alaska_object_size(base);
+	unsigned long size;
+	if (recorded) size = rec_size;
+	else
+	{
+		size = pf_alaska_object_size(base);
+#ifdef LIFETIME_POLICIES
+		/* Alaska's size is the slot's, and the slot ends in our own insert (see
+		 * alaska_lifetime_insert). Those bytes are not the object's: reported as
+		 * such, a client that takes the size for an array's extent reads the
+		 * lifetime-policy mask as elements and, writing them, destroys it. */
+		if (size >= sizeof (struct insert)) size -= sizeof (struct insert);
+#endif
+	}
 
 	if (out_base) *out_base = base;
 	if (out_size) *out_size = size;
