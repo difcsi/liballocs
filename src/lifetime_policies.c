@@ -31,7 +31,7 @@ static struct lifetime_policy __lifetime_policies[LIFETIME_POLICIES];
 int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delref)
 {
 	int id = __last_free_lifetime_policy_id++;
-	if (id > LIFETIME_POLICIES) return -1;
+	if (id >= LIFETIME_POLICIES) return -1;
 
 	__lifetime_policies[id] = (struct lifetime_policy)
 	{
