@@ -861,10 +861,15 @@ liballocs_err_t __generic_malloc_set_type(struct allocator *a,
 	unsigned existing_alloc_site_id = INSERT_IS_WITH_TYPE(ins)
 		? ins->with_type.alloc_site_id
 		: __liballocs_allocsite_id((void*)(unsigned long) ins->initial.alloc_site);
+	/* Preserve MANUAL_DEALLOCATION_FLAG; overwriting the whole insert would strip it
+	 * (a later GC attach+detach would then free a still-referenced object). Mask to
+	 * MANUAL only so stale high bits are scrubbed rather than treated as policies. */
+	unsigned char existing_lp = ins->common.lifetime_policies & MANUAL_DEALLOCATION_FLAG;
 	*ins = (struct insert) { .with_type = {
 		.uniqtype_shifted = UNIQTYPE_SHIFT_FOR_INSERT(new_type),
 		.always_1 = 1,
-		.alloc_site_id = existing_alloc_site_id
+		.alloc_site_id = existing_alloc_site_id,
+		.lifetime_policies = existing_lp
 	} };
 	return NULL;
 }
@@ -934,11 +939,16 @@ liballocs_err_t extract_and_output_alloc_site_and_type(
 		 * a binary search on the table proper. But that's okay. We get
 		 * everything we need. */
 		allocsite_id_t allocsite_id = __liballocs_allocsite_id(alloc_site);
+		/* Preserve MANUAL_DEALLOCATION_FLAG across this type-install write-back (it
+		 * runs on the first type query, before any GC policy is attached): zeroing
+		 * the whole nibble would let a later attach+detach free a live object. Mask
+		 * to MANUAL only so stale high bits are scrubbed. */
+		unsigned char __preserved_lp = p_ins->common.lifetime_policies & MANUAL_DEALLOCATION_FLAG;
 		*p_ins = (struct insert) { .with_type = {
 			.uniqtype_shifted = UNIQTYPE_SHIFT_FOR_INSERT(alloc_uniqtype),
 			.alloc_site_id = allocsite_id, /* note: zero is a valid ID; -1 means unknown */
 			.always_1 = 1,
-			/* lifetime policies are implicitly zeroed */
+			.lifetime_policies = __preserved_lp,
 		} };
 #endif
 	}
