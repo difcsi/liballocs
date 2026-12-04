@@ -43,11 +43,6 @@ struct allocator; // instead of allocmeta.h
 	((all) != (as))
 
 /* ** begin added for inline get_alloc_info */
-#ifdef USE_FAKE_LIBUNWIND
-#include "fake-libunwind.h"
-#else
-#include <libunwind.h>
-#endif
 
 #include "vas.h"
 #include "liballocs_cil_inlines.h"
@@ -769,69 +764,7 @@ struct allocsite_entry *__liballocs_allocsite_entry_by_id(allocsite_id_t id,
 	uintptr_t *out_file_base_addr);
 const void *__liballocs_allocsite_by_id(allocsite_id_t id);
 
-static inline int __liballocs_walk_stack(int (*cb)(void *, void *, void *, void *), void *arg)
-{
-	unw_cursor_t cursor;
-	unw_word_t higherframe_sp = 0, sp, higherframe_bp = 0, bp = 0, ip = 0, higherframe_ip = 0;
-	int unw_ret;
-	int ret = 0;
-	
-	/* Get an initial snapshot. */
-	unw_context_t unw_context;
-	unw_ret = unw_getcontext(&unw_context);
-	unw_init_local(&cursor, &unw_context);
-
-	unw_ret = unw_get_reg(&cursor, UNW_REG_SP, &higherframe_sp);
-#ifndef NDEBUG
-	assert(__liballocs_get_sp() == (const void *) higherframe_sp);
-#endif
-	unw_ret = unw_get_reg(&cursor, UNW_REG_IP, &higherframe_ip);
-
-	do
-	{
-		// callee_ip = ip;
-		// prev_saved_cursor is the cursor into the callee's frame 
-		// prev_saved_cursor = saved_cursor; // FIXME: will be garbage if callee_ip == 0
-		// saved_cursor = cursor; // saved_cursor is the *current* frame's cursor
-
-		/* First get the ip, sp and symname of the current stack frame. */
-		unw_ret = unw_get_reg(&cursor, UNW_REG_IP, &ip); assert(unw_ret == 0);
-		unw_ret = unw_get_reg(&cursor, UNW_REG_SP, &sp); assert(unw_ret == 0);
-		// try to get the bp, but no problem if we don't
-		unw_ret = unw_get_reg(&cursor, UNW_TDEP_BP, &bp); 
-		_Bool got_higherframe_bp __attribute__((unused)) = 0;
-		
-		ret = cb((void*) ip, (void*) sp, (void*) bp, arg);
-		if (ret) return ret;
-		
-		int step_ret = unw_step(&cursor);
-		if (step_ret > 0)
-		{
-			unw_ret = unw_get_reg(&cursor, UNW_REG_SP, &higherframe_sp); assert(unw_ret == 0);
-			unw_ret = unw_get_reg(&cursor, UNW_REG_IP, &higherframe_ip); assert(unw_ret == 0);
-			// try to get the bp, but no problem if we don't
-			unw_ret = unw_get_reg(&cursor, UNW_TDEP_BP, &higherframe_bp); 
-			got_higherframe_bp = (unw_ret == 0) && higherframe_bp != 0;
-		}
-		else if (step_ret == 0)
-		{
-#define BEGINNING_OF_STACK ((uintptr_t) MAXIMUM_USER_ADDRESS)
-			higherframe_sp = BEGINNING_OF_STACK;
-			higherframe_bp = BEGINNING_OF_STACK;
-			got_higherframe_bp = 1;
-			higherframe_ip = 0x0;
-		}
-		else // step failure
-		{
-			// err = &__liballocs_err_stack_walk_step_failure;
-			ret = -1;
-			break;
-		}
-	} while (higherframe_sp != BEGINNING_OF_STACK);
-#undef BEGINNING_OF_STACK
-	
-	return ret;
-}
+int __liballocs_walk_stack(int (*cb)(void *, void *, void *, void *), void *arg);
 
 #ifdef LIFETIME_POLICIES
 /* If LIFETIME_POLICIES is defined, we provide an API to dynamically extend
