@@ -17,7 +17,8 @@ All builds, runs and results go to the output directory.
 
 With no benchmarks given it runs 500.perlbench_r, 502.gcc_r, 505.mcf_r,
 525.x264_r, 557.xz_r, 519.lbm_r, 538.imagick_r and 544.nab_r. The output
-directory is emptied first; runcpu's reports end up in `<out-dir>/result/`
+directory is emptied first, so it must be new, empty, or one run.sh made
+(marked by `.bench-out`); anything else is refused. runcpu's reports end up in `<out-dir>/result/`
 (`CPU2017.*.csv`, `.txt`, and the log). Each run is pinned to core
 `$BENCH_CORE` (default 5).
 
