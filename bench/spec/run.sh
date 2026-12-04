@@ -21,8 +21,20 @@ esac
 [ $# -gt 0 ] || set -- 500.perlbench_r 502.gcc_r 505.mcf_r 525.x264_r 557.xz_r \
     519.lbm_r 538.imagick_r 544.nab_r
 
-rm -rf "$out" && mkdir -p "$out/result" "$out/rss"
-out="$(realpath "$out")"
+# only ever empty a new or empty dir, or one we made (it has the marker),
+# and never one overlapping the tree or the SPEC install
+[ -n "$out" ] || usage
+out="$(realpath -m "$out")"
+refuse () { echo "$0: refusing to empty $out: $1" 1>&2; exit 2; }
+o="${out%/}"     # so that / contains everything
+for p in "$tree" "$(realpath -m "$SPEC")"; do
+    case "$out/" in "$p"/*) refuse "inside $p" ;; esac
+    case "$p/" in "$o"/*) refuse "contains $p" ;; esac
+done
+if [ -e "$out" ] && [ -n "$(ls -A "$out")" ] && [ ! -e "$out/.bench-out" ]; then
+    refuse "not empty and not made by run.sh (no .bench-out)"
+fi
+rm -rf "$out" && mkdir -p "$out/result" "$out/rss" && touch "$out/.bench-out"
 # runcpu writes hashes back into its config, so give it a copy
 cp "$here/liballocs.cfg" "$out/liballocs.cfg"
 
