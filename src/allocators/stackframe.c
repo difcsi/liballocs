@@ -134,6 +134,7 @@ struct stack_walk_state
 	_Bool have_frame;
 	_Bool at_or_above_main;
 	_Bool stopped;
+	_Bool reached_end;
 	liballocs_err_t err;
 	struct uniqtype **out_type;
 	void **out_base;
@@ -199,6 +200,10 @@ static int process_frame(struct stack_walk_state *s, uintptr_t higherframe_sp,
 static _Unwind_Reason_Code walk_cb(struct _Unwind_Context *ctx, void *arg)
 {
 	struct stack_walk_state *s = arg;
+	uintptr_t ip = _Unwind_GetIP(ctx);
+	/* libgcc's last frame has ip 0 (_start and clone have no return address).
+	 * Our held frame is then the outermost one. */
+	if (!ip) { s->reached_end = 1; return _URC_NO_REASON; }
 	uintptr_t sp = _Unwind_GetCFA(ctx);
 	uintptr_t bp = _Unwind_GetGR(ctx, BP_REGNUM);
 	// sanity check: the first frame is get_info's own, whose sp we noted
@@ -209,7 +214,7 @@ static _Unwind_Reason_Code walk_cb(struct _Unwind_Context *ctx, void *arg)
 		s->stopped = 1;
 		return _URC_NORMAL_STOP;
 	}
-	s->ip = _Unwind_GetIP(ctx);
+	s->ip = ip;
 	s->sp = sp;
 	s->bp = bp;
 	s->have_frame = 1;
@@ -253,9 +258,9 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 		if (s.err) { err = s.err; goto abort_stack; }
 		goto out_success;
 	}
-	/* We ran off the end of the stack, or of the unwind info (libgcc stops at
-	 * frames it has none for). Above main, treat both as the beginning of the stack. */
-	if (!s.have_frame || (ret != _URC_END_OF_STACK && !s.at_or_above_main))
+	/* libgcc also stops, without that ip-0 frame, at frames it has no unwind
+	 * info for. Above main, treat that as the beginning of the stack too. */
+	if (!s.have_frame || !((ret == _URC_END_OF_STACK && s.reached_end) || s.at_or_above_main))
 	{
 		// return value other than end-of-stack means error
 		err = &__liballocs_err_stack_walk_step_failure;
@@ -283,11 +288,13 @@ struct walk_stack_state
 	void *arg;
 	uintptr_t first_sp;
 	int ret;
+	_Bool reached_end;
 };
 static _Unwind_Reason_Code walk_stack_cb(struct _Unwind_Context *ctx, void *arg)
 {
 	struct walk_stack_state *s = arg;
 	uintptr_t sp = _Unwind_GetCFA(ctx);
+	if (!_Unwind_GetIP(ctx)) { s->reached_end = 1; return _URC_NO_REASON; } // see walk_cb
 	if (s->first_sp)
 	{
 		/* The first frame is our own; skip it. */
@@ -301,7 +308,7 @@ static _Unwind_Reason_Code walk_stack_cb(struct _Unwind_Context *ctx, void *arg)
 }
 int __attribute__((noinline)) __liballocs_walk_stack(int (*cb)(void *, void *, void *, void *), void *arg)
 {
-	struct walk_stack_state s = { cb, arg, 0, 0 };
+	struct walk_stack_state s = { cb, arg, 0, 0, 0 };
 #ifdef __i386__
 	__asm__ ("movl %%esp, %0\n" :"=r"(s.first_sp));
 #else // assume X86_64 for now
@@ -310,7 +317,7 @@ int __attribute__((noinline)) __liballocs_walk_stack(int (*cb)(void *, void *, v
 	_Unwind_Reason_Code ret = _Unwind_Backtrace(walk_stack_cb, &s);
 	if (s.ret) return s.ret;
 	// step failure
-	if (ret != _URC_END_OF_STACK) return -1;
+	if (ret != _URC_END_OF_STACK || !s.reached_end) return -1;
 	return 0;
 }
 #undef BP_REGNUM
