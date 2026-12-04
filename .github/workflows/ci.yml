@@ -36,7 +36,13 @@ jobs:
           ./autogen.sh
           ./configure
           make -j $(nproc)
-      
+
+      # before tests/, whose lib-test then reuses this test build
+      - name: Run unit tests
+        run: |
+          . contrib/env.sh
+          make -C src TEST=1 -j $(nproc) unit-tests
+
       # jobs run unprivileged, so /usr/lib/meta isn't writable
       - name: Run tests
         env:
