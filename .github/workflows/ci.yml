@@ -6,32 +6,14 @@ on:
     branches: [ master ]
 
 
+# On the self-hosted runner on er-colo-inf01, in its liballocs-ci image (Ubuntu 24.04 with the build
+# and test dependencies, and a musl mirror since git.musl-libc.org is often unreachable), which is
+# defined and built on that machine. The runner only takes jobs from difcsi or stephenrkell.
 jobs:
   build-and-test:
-    runs-on: ubuntu-24.04
-    container:
-      image: ubuntu:24.04
+    runs-on: [self-hosted, liballocs]
+    container: localhost:5000/liballocs-ci:1
     steps:
-      - name: Install dependencies
-        run: |
-          dpkg --add-architecture i386
-          apt update
-          DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC apt install -y \
-            build-essential libbsd-dev libelf-dev libdw-dev binutils-dev zlib1g-dev \
-            autoconf automake libtool pkg-config autoconf-archive \
-            ocaml ocamlbuild ocaml-findlib libnum-ocaml-dev \
-            ocaml-dune libdune-ocaml-dev libfindlib-ocaml-dev libzarith-ocaml-dev \
-            libstdlib-shims-ocaml-dev libppx-deriving-yojson-ocaml-dev libyojson-ocaml-dev cppo \
-            libltdl-dev gcc-multilib g++-multilib \
-            default-jdk-headless python3 \
-            make git gawk gdb wget libc6-dbg \
-            libunwind-dev libunwind-dev:i386 linux-libc-dev-i386-cross libc6-dev-i386 \
-            libboost-iostreams-dev libboost-regex-dev \
-            libboost-serialization-dev libboost-filesystem-dev libffi-dev \
-            gettext-base \
-            ca-certificates clang \
-            pkg-config libglib2.0-dev
-      
       - name: Report OCaml version for debugging
         run: |
           dpkg -l | grep ocaml
@@ -40,6 +22,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+      
+      # the runner keeps its checkout between runs, so start from clean submodules too
+      - name: Clean submodules
+        run: git submodule foreach --recursive -q 'git clean -ffdxq && git reset -q --hard'
       
       - name: Build submodules
         run: make -C contrib -j $(nproc)
@@ -51,5 +37,8 @@ jobs:
           ./configure
           make -j $(nproc)
       
+      # jobs run unprivileged, so /usr/lib/meta isn't writable
       - name: Run tests
+        env:
+          META_BASE: ${{ runner.temp }}/meta
         run: make -C tests -k
