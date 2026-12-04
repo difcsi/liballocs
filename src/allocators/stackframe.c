@@ -251,22 +251,17 @@ static int process_frame(struct stack_walk_state *s, uintptr_t higherframe_sp,
 	return 0;
 }
 
-static _Unwind_Reason_Code walk_cb(struct _Unwind_Context *ctx, void *arg)
+/* Returns nonzero if the walk should stop. */
+static int walk_frame(void *arg, uintptr_t ip, uintptr_t sp, uintptr_t bp)
 {
 	struct stack_walk_state *s = arg;
-	uintptr_t ip = _Unwind_GetIP(ctx);
-	/* libgcc's last frame has ip 0 (_start and clone have no return address).
-	 * Our held frame is then the outermost one. */
-	if (!ip) { s->reached_end = 1; return _URC_NO_REASON; }
-	uintptr_t sp = _Unwind_GetCFA(ctx);
-	uintptr_t bp = _Unwind_GetGR(ctx, BP_REGNUM);
 	// sanity check: the first frame is get_info's own, whose sp we noted
 	if (!s->have_frame) assert(sp == s->sp);
 	/* Otherwise sp and bp are the higher frame's, i.e. our held frame's caller's. */
 	else if (process_frame(s, sp, bp, bp != 0 && bp >= s->bp))
 	{
 		s->stopped = 1;
-		return _URC_NORMAL_STOP;
+		return 1;
 	}
 	s->ip = ip;
 	s->sp = sp;
@@ -281,7 +276,48 @@ static _Unwind_Reason_Code walk_cb(struct _Unwind_Context *ctx, void *arg)
 			(bp != 0 && bp >= (uintptr_t) __liballocs_main_bp)
 		 || (sp >= (uintptr_t) __liballocs_main_bp) // NOTE: this misses the in-main case
 		);
-	return _URC_NO_REASON;
+	return 0;
+}
+
+static _Unwind_Reason_Code walk_cb(struct _Unwind_Context *ctx, void *arg)
+{
+	uintptr_t ip = _Unwind_GetIP(ctx);
+	/* libgcc's last frame has ip 0 (_start and clone have no return address).
+	 * Our held frame is then the outermost one. */
+	if (!ip) { ((struct stack_walk_state *) arg)->reached_end = 1; return _URC_NO_REASON; }
+	return walk_frame(arg, ip, _Unwind_GetCFA(ctx), _Unwind_GetGR(ctx, BP_REGNUM))
+		? _URC_NORMAL_STOP : _URC_NO_REASON;
+}
+
+/* libgcc stops, without that ip-0 frame, at code it has no unwind info for,
+ * e.g. JIT code. libunwind steps over that using the frame pointer, so we let
+ * it finish the walk from the first frame above above_sp. It is slow: under
+ * systrap its sigprocmask calls trap. Returns 1 if frame() stopped the walk,
+ * else what unw_step returned: 0 at the end of the stack, <0 on error. */
+static int unw_walk_above(uintptr_t above_sp, uintptr_t no_info_ip,
+	int (*frame)(void *, uintptr_t, uintptr_t, uintptr_t), void *arg)
+{
+	static _Bool warned;
+	debug_printf(warned ? 1 : 0, "Warning: no unwind info for %s, so walking the stack "
+		"with libunwind (slow). Build that code with unwind tables.\n",
+		format_symbolic_address((void *) no_info_ip));
+	warned = 1;
+	unw_cursor_t cursor;
+	unw_context_t context;
+	unw_word_t ip, sp, bp;
+	int ret = unw_getcontext(&context);
+	if (ret == 0) ret = unw_init_local(&cursor, &context);
+	if (ret < 0) return ret;
+	do
+	{
+		unw_get_reg(&cursor, UNW_REG_SP, &sp);
+		if (sp <= above_sp) continue;
+		unw_get_reg(&cursor, UNW_REG_IP, &ip);
+		// try to get the bp, but no problem if we don't
+		if (unw_get_reg(&cursor, UNW_TDEP_BP, &bp) != 0) bp = 0;
+		if (frame(arg, ip, sp, bp)) return 1;
+	} while ((ret = unw_step(&cursor)) > 0);
+	return ret;
 }
 
 static liballocs_err_t get_info(void *obj, struct big_allocation *b,
@@ -307,13 +343,16 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 	__asm__("movq %%rsp, %0\n" : "=r"(s.sp));
 #endif
 	_Unwind_Reason_Code ret = _Unwind_Backtrace(walk_cb, &s);
+	/* Below main, libunwind finishes a walk that libgcc gave up on. */
+	if (!s.stopped && s.have_frame && ret == _URC_END_OF_STACK && !s.reached_end
+			&& !s.at_or_above_main
+			&& unw_walk_above(s.sp, s.ip, walk_frame, &s) == 0) s.reached_end = 1;
 	if (s.stopped)
 	{
 		if (s.err) { err = s.err; goto abort_stack; }
 		goto out_success;
 	}
-	/* libgcc also stops, without that ip-0 frame, at frames it has no unwind
-	 * info for. Above main, treat that as the beginning of the stack too. */
+	/* Above main, treat libgcc giving up as the beginning of the stack too. */
 	if (!s.have_frame || !((ret == _URC_END_OF_STACK && s.reached_end) || s.at_or_above_main))
 	{
 		// return value other than end-of-stack means error
@@ -341,14 +380,24 @@ struct walk_stack_state
 	int (*cb)(void *, void *, void *, void *);
 	void *arg;
 	uintptr_t first_sp;
+	uintptr_t last_sp, last_ip;
 	int ret;
 	_Bool reached_end;
 };
+static int walk_stack_frame(void *arg, uintptr_t ip, uintptr_t sp, uintptr_t bp)
+{
+	struct walk_stack_state *s = arg;
+	s->last_sp = sp;
+	s->last_ip = ip;
+	s->ret = s->cb((void*) ip, (void*) sp, (void*) bp, s->arg);
+	return s->ret != 0;
+}
 static _Unwind_Reason_Code walk_stack_cb(struct _Unwind_Context *ctx, void *arg)
 {
 	struct walk_stack_state *s = arg;
+	uintptr_t ip = _Unwind_GetIP(ctx);
 	uintptr_t sp = _Unwind_GetCFA(ctx);
-	if (!_Unwind_GetIP(ctx)) { s->reached_end = 1; return _URC_NO_REASON; } // see walk_cb
+	if (!ip) { s->reached_end = 1; return _URC_NO_REASON; } // see walk_cb
 	if (s->first_sp)
 	{
 		/* The first frame is our own; skip it. */
@@ -356,13 +405,12 @@ static _Unwind_Reason_Code walk_stack_cb(struct _Unwind_Context *ctx, void *arg)
 		s->first_sp = 0;
 		return _URC_NO_REASON;
 	}
-	s->ret = s->cb((void*) _Unwind_GetIP(ctx), (void*) sp,
-		(void*) _Unwind_GetGR(ctx, BP_REGNUM), s->arg);
-	return s->ret ? _URC_NORMAL_STOP : _URC_NO_REASON;
+	return walk_stack_frame(s, ip, sp, _Unwind_GetGR(ctx, BP_REGNUM))
+		? _URC_NORMAL_STOP : _URC_NO_REASON;
 }
 int __attribute__((noinline)) __liballocs_walk_stack(int (*cb)(void *, void *, void *, void *), void *arg)
 {
-	struct walk_stack_state s = { cb, arg, 0, 0, 0 };
+	struct walk_stack_state s = { .cb = cb, .arg = arg };
 #ifdef __i386__
 	__asm__ ("movl %%esp, %0\n" :"=r"(s.first_sp));
 #else // assume X86_64 for now
@@ -370,6 +418,13 @@ int __attribute__((noinline)) __liballocs_walk_stack(int (*cb)(void *, void *, v
 #endif
 	_Unwind_Reason_Code ret = _Unwind_Backtrace(walk_stack_cb, &s);
 	if (s.ret) return s.ret;
+	// see get_info
+	if (ret == _URC_END_OF_STACK && !s.reached_end && s.last_sp)
+	{
+		int unw_ret = unw_walk_above(s.last_sp, s.last_ip, walk_stack_frame, &s);
+		if (s.ret) return s.ret;
+		return unw_ret < 0 ? -1 : 0;
+	}
 	// step failure
 	if (ret != _URC_END_OF_STACK || !s.reached_end) return -1;
 	return 0;
