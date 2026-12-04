@@ -4,7 +4,7 @@ Priority: optional
 Maintainer: Zoltan Meszaros <zoltan.meszaros@kcl.ac.uk>
 Rules-Requires-Root: no
 # contrib/libsystrap also builds a 32-bit librunt, which needs libunwind-dev:i386;
-# that can't be expressed here, so install it by hand (see .github/workflows/debpackage.yml).
+# that can't be expressed here, so the CI image (er-colo-inf01's liballocs-ci) has it installed.
 # dwarfidl's contrib wgets antlr-3.4.tar.gz, so the build needs network access.
 Build-Depends:
  debhelper-compat (= 13),

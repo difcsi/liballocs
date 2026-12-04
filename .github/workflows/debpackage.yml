@@ -1,5 +1,8 @@
 name: Build Debian package
 
+# On the self-hosted runner on er-colo-inf01, in its liballocs-ci image, like ci.yml. Jobs there run
+# unprivileged, so the package is installed by copying it into place (the image lets ci write the
+# directories it installs into) rather than with apt.
 on:
   push:
     branches: [ master ]
@@ -9,36 +12,29 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    container:
-      image: ubuntu:24.04
+    runs-on: [self-hosted, liballocs]
+    container: localhost:5000/liballocs-ci:1
     steps:
-      - name: Install git
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates
-
       - name: Checkout code with submodules
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install build dependencies
-        run: |
-          dpkg --add-architecture i386
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dpkg-dev libunwind-dev:i386
-          DEBIAN_FRONTEND=noninteractive apt-get build-dep -y ./
+      # the runner keeps its checkout between runs, so start from clean submodules too
+      - name: Clean submodules
+        run: git submodule foreach --recursive -q 'git clean -ffdxq && git reset -q --hard'
 
       - name: Build package
         run: |
+          rm -f ../*.deb ../*.ddeb ../*.buildinfo ../*.changes
           dpkg-buildpackage -us -uc -b -j$(nproc)
-          mkdir out && mv ../*.deb ../*.ddeb ../*.buildinfo ../*.changes out/ 2>/dev/null || true
+          mkdir out && mv ../*.deb ../*.ddeb ../*.buildinfo ../*.changes out/
           ls -l out
 
       - name: Install and smoke-test package
         run: |
-          DEBIAN_FRONTEND=noninteractive apt-get install -y ./out/liballocs_*.deb
+          x=$(mktemp -d); dpkg -x out/liballocs_*_amd64.deb "$x"
+          (cd "$x" && find . ! -type d) | while read f; do mkdir -p "$(dirname "${f#.}")" && cp -P "$x/$f" "${f#.}"; done
           sh debian/tests/smoke
 
       - name: Upload artifacts
