@@ -138,11 +138,20 @@ _Static_assert(sizeof(struct insert) == 8,
 /* Per-object side table.                                                    */
 /*                                                                           */
 /* Alaska objects carry no liballocs trailer, so we keep per-object metadata  */
-/* in a side table keyed by object base: the allocation site (caller PC, for   */
-/* typing) and the caller's *requested* size (so get_info reports the exact    */
-/* size, not Alaska's rounded-up size class -- giving exact heap-array         */
-/* lengths, mirroring the generic-malloc padding mechanism). Populated/cleared */
-/* from the halloc/hfree path (__liballocs_notify_alaska_*).                   */
+/* in a side table: the allocation site (caller PC, for typing) and the        */
+/* caller's *requested* size (so get_info reports the exact size, not Alaska's */
+/* rounded-up size class -- giving exact heap-array lengths, mirroring the     */
+/* generic-malloc padding mechanism). Populated/cleared from the halloc/hfree  */
+/* path (__liballocs_notify_alaska_*).                                         */
+/*                                                                           */
+/* The table is keyed by the object's identity, not by where it is. Alaska    */
+/* moves objects: compaction slides them within a page, and hrealloc gives a  */
+/* handle new backing. Each move keeps the handle and changes the backing     */
+/* base, so a record keyed by base was lost at the first move (the object fell */
+/* back to no type and the slot's size). Keyed by handle, it needs no telling. */
+/* The handle is only a key here -- liballocs never dereferences it -- and an  */
+/* object without one (a huge object, which never moves) is keyed by base.    */
+/* Every entry point below still takes the backing base.                      */
 /* ------------------------------------------------------------------------- */
 
 #define ALASKA_SITE_TABLE_BITS 16
@@ -151,7 +160,7 @@ _Static_assert(sizeof(struct insert) == 8,
 
 struct alaska_site_entry
 {
-	void *base;        /* object base; NULL == empty slot */
+	void *key;         /* alaska_object_key() of the object; NULL == empty slot */
 	const void *site;  /* recorded allocation site (caller PC) */
 	unsigned long size; /* caller-requested size in bytes (may be 0: halloc(0)) */
 };
@@ -159,11 +168,24 @@ struct alaska_site_entry
 static struct alaska_site_entry alaska_site_table[ALASKA_SITE_TABLE_SIZE];
 static pthread_mutex_t alaska_site_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static unsigned alaska_site_hash(void *base)
+/* The key of the object at backing base `base`: its handle when it has one
+ * (the handle with offset 0, which is the same however far the object has
+ * moved), else the base itself. Takes no lock, so it is safe wherever the
+ * notifications are made, including the in-barrier reclaim. Must be asked while
+ * the object is live: once its slot is freed there is no handle to find. */
+static void *alaska_object_key(void *base)
 {
-	/* Object bases are page-table-aligned within a size class; mix the high
-	 * bits down. Fibonacci hashing keeps the linear-probe clusters short. */
-	uintptr_t x = (uintptr_t) base;
+	alaska_resolve_syms();
+	void *handle = pf_alaska_handle_for ? pf_alaska_handle_for(base) : NULL;
+	return handle ? handle : base;
+}
+
+static unsigned alaska_site_hash(void *key)
+{
+	/* Handles differ in their middle bits (the handle id), bases in the low
+	 * ones within a page; mix both down. Fibonacci hashing keeps the
+	 * linear-probe clusters short. */
+	uintptr_t x = (uintptr_t) key;
 	x ^= x >> 21;
 	x *= 0x9E3779B97F4A7C15ull;
 	return (unsigned) (x >> (64 - ALASKA_SITE_TABLE_BITS)) & ALASKA_SITE_TABLE_MASK;
@@ -172,14 +194,15 @@ static unsigned alaska_site_hash(void *base)
 void __alaska_allocator_record_object(void *base, const void *site, unsigned long size)
 {
 	if (!base) return;
+	void *key = alaska_object_key(base);
 	pthread_mutex_lock(&alaska_site_lock);
-	unsigned h = alaska_site_hash(base);
+	unsigned h = alaska_site_hash(key);
 	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
 	{
 		struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
-		if (e->base == NULL || e->base == base)
+		if (e->key == NULL || e->key == key)
 		{
-			e->base = base;
+			e->key = key;
 			e->site = site;
 			e->size = size;
 			pthread_mutex_unlock(&alaska_site_lock);
@@ -194,28 +217,31 @@ void __alaska_allocator_record_object(void *base, const void *site, unsigned lon
 void __alaska_allocator_forget_object(void *base)
 {
 	if (!base) return;
+	void *key = alaska_object_key(base);
 	pthread_mutex_lock(&alaska_site_lock);
-	unsigned h = alaska_site_hash(base);
+	unsigned h = alaska_site_hash(key);
 	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
 	{
 		struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
-		if (e->base == NULL) break;       /* end of probe chain */
-		if (e->base == base) { e->base = NULL; e->site = NULL; e->size = 0; break; }
+		if (e->key == NULL) break;       /* end of probe chain */
+		if (e->key == key) { e->key = NULL; e->site = NULL; e->size = 0; break; }
 	}
 	pthread_mutex_unlock(&alaska_site_lock);
 }
 
-/* Look up base; on hit fill *out_site/*out_size and return 1, else return 0. */
+/* Look up the object at base; on hit fill *out_site/*out_size and return 1,
+ * else return 0. */
 static _Bool alaska_lookup_object(void *base, const void **out_site, unsigned long *out_size)
 {
 	_Bool found = 0;
+	void *key = alaska_object_key(base);
 	pthread_mutex_lock(&alaska_site_lock);
-	unsigned h = alaska_site_hash(base);
+	unsigned h = alaska_site_hash(key);
 	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
 	{
 		struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
-		if (e->base == NULL) break;
-		if (e->base == base)
+		if (e->key == NULL) break;
+		if (e->key == key)
 		{
 			if (out_site) *out_site = e->site;
 			if (out_size) *out_size = e->size;
@@ -297,10 +323,13 @@ void __liballocs_notify_alaska_alloc(void *backing_base, unsigned long requested
 }
 
 /* A handle was resized and kept: hrealloc() gave it a new backing, of
- * `requested_size` bytes, at `new_base` (which may be `old_base`). The record
- * follows the object. Nothing is done to the trailing insert: Alaska carries it
- * across with the data, lifetime policies and all, which is the point of keeping
- * the handle.
+ * `requested_size` bytes, at `new_base` (which may be `old_base`). The record is
+ * keyed by the handle, so it is already the object's; only its size changes.
+ * Nothing is done to the trailing insert: Alaska carries it across with the
+ * data, lifetime policies and all, which is the point of keeping the handle.
+ *
+ * `old_base` is not looked at. Its slot is free by now, and may already be some
+ * other object's: the record found or dropped through it would be that one's.
  *
  * The object takes the realloc site's type, as a malloc chunk does on realloc,
  * when that site has one. A site that says nothing -- `hrealloc(p, 1024)`, or a
@@ -308,6 +337,7 @@ void __liballocs_notify_alaska_alloc(void *backing_base, unsigned long requested
 void __liballocs_notify_alaska_realloc(void *old_base, void *new_base,
 	unsigned long requested_size)
 {
+	(void) old_base;
 	if (!new_base) return;
 	const void *site = __current_allocsite;
 	if (site)
@@ -315,8 +345,7 @@ void __liballocs_notify_alaska_realloc(void *old_base, void *new_base,
 		struct allocsite_entry *entry = __liballocs_find_allocsite_entry_at(site);
 		if (!entry || !entry->uniqtype) site = NULL;
 	}
-	if (!site && old_base) alaska_lookup_object(old_base, &site, NULL);
-	if (old_base && old_base != new_base) __alaska_allocator_forget_object(old_base);
+	if (!site) alaska_lookup_object(new_base, &site, NULL);
 	__alaska_allocator_record_object(new_base, site, requested_size);
 }
 
