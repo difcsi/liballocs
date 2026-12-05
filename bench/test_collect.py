@@ -162,6 +162,20 @@ class TestCollect(unittest.TestCase):
                          + re.escape(os.path.join(d, "result")) + ": ")
         self.assertEqual(len(err.strip().split("\n")), 1)
 
+    def test_append_after_unterminated_line(self):
+        # a writer killed mid-line must not take the next record with it
+        with tempfile.TemporaryDirectory() as d:
+            hist = os.path.join(d, "history.jsonl")
+            with open(hist, "w") as f:
+                f.write('{"schema": 1, "n": 1}\n{"schema": 1, "da')
+            p = collect(os.path.join(data, "ok"), "--append", hist)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            with open(hist) as f:
+                text = f.read()
+        lines = text.split("\n")
+        self.assertEqual(lines[1:], ['{"schema": 1, "da', p.stdout[:-1], ""])
+        self.assertEqual(json.loads(lines[2]), json.loads(p.stdout))
+
     def test_missing_log_warns(self):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "out")
