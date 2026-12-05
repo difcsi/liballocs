@@ -43,6 +43,7 @@ extern void           alaska_hfree_now(void *ptr) __attribute__((weak));
 extern void          *alaska_heap_start(void) __attribute__((weak));
 extern unsigned long  alaska_heap_size(void)  __attribute__((weak));
 extern void			 *alaska_handle_for(void *ptr) __attribute__((weak));
+extern unsigned long  alaska_liballocs_insert_reserve(void) __attribute__((weak));
 /* liballocs is LD_PRELOADed, so it is relocated at process start -- BEFORE libalaska
  * is dlopened (as a DT_NEEDED of the first Alaska-transformed .so). Its weak
  * undefined references to the alaska_* symbols above therefore bind to 0 at load and
@@ -60,6 +61,7 @@ static unsigned long  (*pf_alaska_heap_size)(void);
 static void          *(*pf_alaska_translate)(void *);
 static void           (*pf_alaska_hfree_now)(void *);
 static void           *(*pf_alaska_handle_for)(void *);
+static unsigned long  (*pf_alaska_liballocs_insert_reserve)(void);
 /* alaska::is_initialized() -- reads a plain volatile bool, so it is safe to call at
  * any moment (even while libalaska is still loading). Called from HERE (the preload)
  * through a fake_dlsym-resolved pointer -- a direct call, NOT libalaska's lazy PLT --
@@ -90,6 +92,7 @@ static void alaska_resolve_syms(void)
 	if (!pf_alaska_translate)        pf_alaska_translate        = &alaska_translate        ? alaska_translate        : alaska_lockfree_sym("alaska_translate");
 	if (!pf_alaska_hfree_now)        pf_alaska_hfree_now        = &alaska_hfree_now         ? alaska_hfree_now         : alaska_lockfree_sym("alaska_hfree_now");
 	if (!pf_alaska_handle_for)        pf_alaska_handle_for        = &alaska_handle_for         ? alaska_handle_for         : alaska_lockfree_sym("alaska_handle_for");
+	if (!pf_alaska_liballocs_insert_reserve) pf_alaska_liballocs_insert_reserve = &alaska_liballocs_insert_reserve ? alaska_liballocs_insert_reserve : alaska_lockfree_sym("alaska_liballocs_insert_reserve");
 	if (!pf_alaska_is_initialized)   pf_alaska_is_initialized   = alaska_lockfree_sym("_ZN6alaska14is_initializedEv"); // HACK
 	/* Latch only once the symbols the query path needs are in hand. */
 	if (pf_alaska_object_base && pf_alaska_object_size && pf_alaska_heap_page_extent
@@ -133,6 +136,20 @@ _Bool __alaska_is_runtime_caller(const void *caller)
 _Static_assert(sizeof(struct insert) == 8,
 	"Alaska's ALASKA_LIBALLOCS_INSERT_RESERVE assumes an 8-byte struct insert");
 #endif
+
+/* Bytes Alaska reserves at the end of each object for our insert. Newer Alaska
+ * says; older Alaska does not, and always reserves sizeof (struct insert). */
+static unsigned long alaska_insert_reserve(void)
+{
+	alaska_resolve_syms();
+	return pf_alaska_liballocs_insert_reserve ? pf_alaska_liballocs_insert_reserve()
+		: sizeof (struct insert);
+}
+
+_Bool __alaska_allocator_hosts_insert(void)
+{
+	return alaska_insert_reserve() >= sizeof (struct insert);
+}
 
 /* ------------------------------------------------------------------------- */
 /* Per-object side table.                                                    */
@@ -275,6 +292,7 @@ static inline struct insert *alaska_lifetime_insert(void *base)
 {
 	alaska_resolve_syms();
 	if (!pf_alaska_object_size || !base) return NULL;
+	if (!__alaska_allocator_hosts_insert()) return NULL; /* no room: it would land on user data */
 	if (pf_alaska_object_size(base) < sizeof(struct insert)) return NULL;
 	return insert_for_chunk(base, pf_alaska_object_size);
 }
@@ -435,7 +453,8 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *maybe_bigalloc
 		 * alaska_lifetime_insert). Those bytes are not the object's: reported as
 		 * such, a client that takes the size for an array's extent reads the
 		 * lifetime-policy mask as elements and, writing them, destroys it. */
-		if (size >= sizeof (struct insert)) size -= sizeof (struct insert);
+		unsigned long reserve = alaska_insert_reserve();
+		if (size >= reserve) size -= reserve;
 #endif
 	}
 
