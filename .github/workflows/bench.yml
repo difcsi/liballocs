@@ -1,0 +1,126 @@
+name: bench
+
+
+on:
+  schedule:
+    - cron: '17 2 * * 0'
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: repository to measure
+        default: stephenrkell/liballocs
+      ref:
+        description: branch, tag or commit to measure
+        default: master
+      setting:
+        description: run.sh setting
+        type: choice
+        options: [ ci, paper, test ]
+        default: ci
+  push:
+    branches: [ bench-spec ]   # temporary, until this workflow is on master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+
+# SPEC CPU2017 on a liballocs tree, on the self-hosted runner on er-colo-inf01 (see ci.yml). Weekly runs
+# measure the upstream master tip; dispatch and push runs are recorded but never used as the baseline.
+# Results accumulate in /bench/results; /bench/scratch/run holds SPEC binaries, so it is never uploaded
+# and always removed.
+jobs:
+  bench:
+    runs-on: [self-hosted, liballocs]
+    container:
+      image: localhost:5000/liballocs-ci:1
+      volumes:
+        - /usr/local/src/spec-cpu2017:/usr/local/src/spec-cpu2017:ro
+        - /home/zoltan/opt/liballocs-bench:/bench
+    timeout-minutes: 600
+    env:
+      BENCH_CORE: 5
+      REPO: ${{ inputs.repo || (github.event_name == 'push' && 'difcsi/liballocs') || 'stephenrkell/liballocs' }}
+      REF: ${{ inputs.ref || 'master' }}
+      SETTING: ${{ inputs.setting || (github.event_name == 'push' && 'test') || 'ci' }}
+      HISTORY: /bench/results/liballocs.jsonl
+    steps:
+      - name: Checkout bench scripts
+        uses: actions/checkout@v4
+      
+      - name: Checkout measured tree with submodules
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.REPO }}
+          ref: ${{ env.REF }}
+          path: tree
+          submodules: recursive
+      
+      # the runner keeps its checkout between runs, so start from clean submodules too;
+      # uid 1003 doesn't own the checkout, so git needs telling it is safe
+      - name: Clean submodules
+        working-directory: tree
+        run: |
+          git config --global --add safe.directory '*'
+          git submodule foreach --recursive -q 'git clean -ffdxq && git reset -q --hard'
+      
+      # a failed build is recorded as such, not fatal
+      - name: Build tree
+        id: build
+        continue-on-error: true
+        working-directory: tree
+        run: |
+          make -C contrib -j $(nproc)
+          . contrib/env.sh
+          ./autogen.sh
+          ./configure
+          make -j $(nproc)
+      
+      # a crashed harness still reaches collect
+      - name: Run benchmarks
+        id: run
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: bench/spec/run.sh "$SETTING" "$PWD/tree" /bench/scratch/run
+      
+      - name: Collect results
+        if: always()
+        env:
+          SCHEDULED: ${{ github.event_name == 'schedule' }}
+          BUILT: ${{ steps.build.outcome == 'success' }}
+        # no record without a measured commit (the tree checkout failed: an infrastructure error)
+        run: |
+          commit=$(git -C tree rev-parse HEAD)
+          set --
+          [ "$SCHEDULED" = true ] || set -- "$@" --dispatch
+          [ "$BUILT" = true ] || set -- "$@" --tree-build-failed
+          mkdir -p "$(dirname "$HISTORY")"
+          python3 bench/collect.py --out-dir /bench/scratch/run --repo "$REPO" --ref "$REF" \
+              --commit "$commit" --setting "$SETTING" --core "$BENCH_CORE" \
+              "$@" --append "$HISTORY"
+      
+      # this step's status is the job's; --alert stays off until the thresholds are calibrated (later task)
+      - name: Check results
+        if: always()
+        run: python3 bench/check.py "$HISTORY" --summary "$GITHUB_STEP_SUMMARY"
+      
+      - name: Export for dashboard
+        if: always()
+        run: mkdir -p /bench/dash && python3 bench/export.py "$HISTORY" /bench/dash/liballocs.json
+      
+      # a host-side runner hook publishes /bench/dash after the job ends; this job has no credentials.
+      # publish.status is what that hook wrote after the previous run
+      - name: Request publishing
+        if: always()
+        run: |
+          if [ -f /bench/dash/publish.status ]; then
+              echo "last publish (previous run): $(head -n 1 /bench/dash/publish.status)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          touch /bench/dash/publish.request
+      
+      - name: Clean up
+        if: always()
+        run: rm -rf /bench/scratch/run
