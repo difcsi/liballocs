@@ -131,8 +131,8 @@ _Bool __alaska_is_runtime_caller(const void *caller)
 
 
 #ifdef LIFETIME_POLICIES
-/* Alaska reserves exactly sizeof(struct insert) trailing bytes per sized object
- * (ALASKA_LIBALLOCS_INSERT_RESERVE in the Alaska build). Keep the two in lockstep. */
+/* An Alaska build with ALASKA_LIBALLOCS_INSERT_RESERVE >= sizeof(struct insert)
+ * leaves room for our insert at each object's end; see alaska_insert_reserve. */
 _Static_assert(sizeof(struct insert) == 8,
 	"Alaska's ALASKA_LIBALLOCS_INSERT_RESERVE assumes an 8-byte struct insert");
 #endif
@@ -285,9 +285,9 @@ static _Bool alaska_lookup_object(void *base, const void **out_site, unsigned lo
 #ifdef LIFETIME_POLICIES
 /* Pointer to the object's trailing liballocs insert (which carries its
  * lifetime-policy mask), or NULL if Alaska/this object can't host one. Alaska
- * reserves sizeof(struct insert) bytes at the end of every sized slot and folds
- * it into size_of(), so insert_for_chunk lands in that reserved tail -- never on
- * user data -- and the tail is copied with the object when the GC relocates it. */
+ * reserves alaska_insert_reserve() bytes at the end of every object (handle or
+ * raw) and folds them into its size, so insert_for_chunk lands in that reserved
+ * tail -- never on user data -- and the tail moves with the object. */
 static inline struct insert *alaska_lifetime_insert(void *base)
 {
 	alaska_resolve_syms();
@@ -556,7 +556,8 @@ struct allocator __alaska_heap_allocator = {
 /* and return 1; the query then retries and routes to get_info. Doing this at */
 /* query time -- not from Alaska's runtime context -- keeps us clear of the    */
 /* re-entrancy the mmap allocator guards against. Page-granular claims also    */
-/* stay well under liballocs' max-bigalloc size (~4 GiB < Alaska's 8 GiB heap).*/
+/* stay well under liballocs' max-bigalloc size (~4 GiB; Alaska's heap is     */
+/* 8 GiB, or 32 GiB in the newer runtime).                                    */
 /* ------------------------------------------------------------------------- */
 
 #define ALASKA_CLAIM_GRANULE (2ul << 20) /* older Alaska's page size */
@@ -650,14 +651,9 @@ int __liballocs_alaska_manual_pinned(void *base)
 	return (ins->common.lifetime_policies & MANUAL_DEALLOCATION_FLAG) != 0;
 }
 
-/* Hijack hfree 
- *
- *
- * HUGE objects are NOT handles and are NOT GC-managed (Alaska's refcount+stackscan
- * GC only ever sees handles), so detach-instead-of-free would leak them forever --
- * hfree is their only deallocator.
- * 
- */
+/* Hijack hfree: for a handle, detach the manual policy; Alaska's GC frees it.
+ * FIXME: raw (non-handle) objects are left allocated: no GC frees them, and we
+ * can't tell whether a proxy still holds one, so freeing would risk use-after-free. */
 static void alaska_hijacked_hfree(void *ptr)
 {
 	if (!ptr) return;

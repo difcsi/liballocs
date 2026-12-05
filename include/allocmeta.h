@@ -454,10 +454,10 @@ extern struct allocator __alaska_heap_allocator; /* Alaska handle-based backing 
 // FIXME: we should probably have per-allocator headers for the stuff below
 
 /* Allocators that carry a liballocs trailing `struct insert` (and hence a
- * per-object lifetime-policy mask). The Alaska handle heap reserves room for an
- * insert at the end of every sized backing object (the stackscan build injects
- * -DALASKA_LIBALLOCS_INSERT_RESERVE=sizeof(struct insert)), so its objects host a
- * trailing insert exactly like default-malloc chunks. See src/allocators/alaska.c. */
+ * per-object lifetime-policy mask). Alaska does when its build reserves room for
+ * one at the end of every object (-DALASKA_LIBALLOCS_INSERT_RESERVE >=
+ * sizeof(struct insert)); its objects then host a trailing insert exactly like
+ * default-malloc chunks. See src/allocators/alaska.c. */
 #define ALLOCATOR_HANDLE_LIFETIME_INSERT(a) \
 	((a) == &__default_lib_malloc_allocator || \
 	 ((a) == &__alaska_heap_allocator && __alaska_allocator_hosts_insert()))
