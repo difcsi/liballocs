@@ -4,7 +4,8 @@
 # Builds and runs each benchmark three ways (labels base, cil, allocs; or
 # just those in $BENCH_LABELS), each run pinned to core $BENCH_CORE by
 # submit.c, which also appends its peak RSS to <out-dir>/rss/rss.txt.
-# With $BENCH_CACHE set, reuses builds kept there (see buildcache.sh).
+# With $BENCH_CACHE set, reuses builds kept there (see buildcache.sh), of the
+# labels in $BENCH_CACHE_LABELS (default all three).
 # Exits 0 if runcpu produced results, even if some benchmarks failed.
 
 set -e
@@ -35,6 +36,12 @@ for label in $labels; do
                     { echo "run.sh: $tree is not a built liballocs tree (no $f)" 1>&2; exit 2; }
             done ;;
         *) echo "run.sh: unknown label $label (base, cil or allocs)" 1>&2; exit 2 ;;
+    esac
+done
+for label in ${BENCH_CACHE_LABELS:-base cil allocs}; do
+    case "$label" in
+        base|cil|allocs) ;;
+        *) echo "run.sh: unknown label $label in BENCH_CACHE_LABELS (base, cil or allocs)" 1>&2; exit 2 ;;
     esac
 done
 taskset -c "$core" true 2>/dev/null || \

@@ -1,6 +1,6 @@
 # Tests for spec/buildcache.sh. Run: cd bench && python3 -m unittest test_buildcache -v
 
-import fcntl, os, stat, subprocess, tempfile, time, unittest
+import fcntl, os, shutil, stat, subprocess, tempfile, time, unittest
 
 LIB = os.path.join(os.path.dirname(os.path.realpath(__file__)), "spec", "buildcache.sh")
 RUN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "spec", "run.sh")
@@ -39,7 +39,7 @@ class BuildCacheTest(unittest.TestCase):
                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
                         GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
                         SPEC=os.path.join(t, "spec"))
-        for k in ("BENCH_CACHE", "BENCH_CACHE_KEEP", "CI_IMAGE_BUILT"):
+        for k in ("BENCH_CACHE", "BENCH_CACHE_KEEP", "BENCH_CACHE_LABELS", "CI_IMAGE_BUILT"):
             self.env.pop(k, None)
         write(os.path.join(t, "spec", "version.txt"), "1.0.2\n")
         self.cfg = os.path.join(t, "liballocs.cfg")
@@ -368,6 +368,44 @@ esac
             f"cfg={out2}/liballocs-base.cfg"])
         self.assertEqual(read(os.path.join(out2, "benchspec/CPU/505.mcf_r/exe/mcf_r_base.base")),
                          b"bin\n")
+
+    def test_cache_labels_pick_the_cached_labels(self):
+        build = ('mkdir -p "$3/benchspec/CPU/505.mcf_r/exe" && '
+                 'echo bin > "$3/benchspec/CPU/505.mcf_r/exe/mcf_r_base.base"')
+        os.makedirs(self.out)
+        rc, so, se = self.hooks(self.out, self.cache, "505.mcf_r", after=build,
+                                extra={"BENCH_CACHE_LABELS": "cil  allocs"})
+        self.assertEqual((rc, se), (0, ""))
+        self.assertEqual(so, "run.sh: base: not cached (not in BENCH_CACHE_LABELS)\n"
+                         f"cfg={self.out}/liballocs.cfg\n")
+        self.assertFalse(os.path.exists(self.cache))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "liballocs-base.cfg")))
+        for labels in ("base cil", "", None):
+            shutil.rmtree(self.out); shutil.rmtree(self.cache, ignore_errors=True)
+            os.makedirs(self.out)
+            extra = {} if labels is None else {"BENCH_CACHE_LABELS": labels}
+            rc, so, se = self.hooks(self.out, self.cache, "505.mcf_r", after=build, extra=extra)
+            self.assertEqual((rc, se), (0, ""), labels)
+            self.assertRegex(so.splitlines()[-1],
+                             r"^run\.sh: base: stored 1 build\(s\) as base-[0-9a-f]{16}$")
+
+    def test_cache_labels_validated_first(self):
+        env = dict(self.env, BENCH_LABELS="base", BENCH_CORE="0")
+        for cache in (None, self.cache):
+            for v, bad in (("base frob", "frob"), ("cil,allocs", "cil,allocs"),
+                           ("$(touch x)", "$(touch")):
+                env.pop("BENCH_CACHE", None)
+                if cache:
+                    env["BENCH_CACHE"] = cache
+                env["BENCH_CACHE_LABELS"] = v
+                p = subprocess.run([RUN, "test", self.tree, self.out], env=env,
+                                   capture_output=True, text=True, cwd=self.tmp.name)
+                self.assertEqual((p.returncode, p.stdout), (2, ""), v)
+                self.assertEqual(p.stderr, f"run.sh: unknown label {bad} in BENCH_CACHE_LABELS "
+                                 "(base, cil or allocs)\n")
+                self.assertFalse(os.path.exists(self.out))
+                self.assertFalse(os.path.exists(self.cache))
+                self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "x")))
 
     def test_rebuilt_after_restore_warns(self):
         os.makedirs(self.out)
