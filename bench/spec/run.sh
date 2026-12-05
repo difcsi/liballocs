@@ -4,12 +4,14 @@
 # Builds and runs each benchmark three ways (labels base, cil, allocs; or
 # just those in $BENCH_LABELS), each run pinned to core $BENCH_CORE by
 # submit.c, which also appends its peak RSS to <out-dir>/rss/rss.txt.
+# With $BENCH_CACHE set, reuses builds kept there (see buildcache.sh).
 # Exits 0 if runcpu produced results, even if some benchmarks failed.
 
 set -e
 
 SPEC=${SPEC:-/usr/local/src/spec-cpu2017}
 here="$(dirname "$(realpath "$0")")"
+. "$here/buildcache.sh"
 
 usage () { echo "run.sh: usage: $0 <ci|paper|test> <liballocs-tree> <out-dir> [benchmark...]" 1>&2; exit 2; }
 [ $# -ge 3 ] || usage
@@ -50,6 +52,12 @@ for p in "$tree" "$(realpath -m "$SPEC")"; do
     case "$out/" in "$p"/*) refuse "inside $p" ;; esac
     case "$p/" in "$o"/*) refuse "contains $p" ;; esac
 done
+if [ -n "${BENCH_CACHE:-}" ]; then
+    BENCH_CACHE="$(realpath -m "$BENCH_CACHE")"
+    case "$BENCH_CACHE/" in "$o"/*)
+        echo "run.sh: BENCH_CACHE $BENCH_CACHE is inside $out, which is emptied" 1>&2; exit 2 ;;
+    esac
+fi
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ] && [ ! -e "$out/.bench-out" ]; then
     refuse "not empty and not made by run.sh (no .bench-out)"
 fi
@@ -94,10 +102,13 @@ for label in $labels; do
     before=$(ls "$out"/result/*.csv 2>/dev/null || true)
     # allocscc writes metadata under META_BASE as it builds; the runs read it
     if [ "$label" = allocs ]; then export META_BASE="$out/meta"; else unset META_BASE; fi
-    runcpu --config="$out/liballocs.cfg" --action=validate --noreportable \
+    cfg="$out/liballocs.cfg"
+    bc_before $label "$tree" "$out" "$here/liballocs.cfg" "$@"
+    runcpu --config="$cfg" --action=validate --noreportable \
         --output_format=csv,txt --tune=base --copies=1 \
         --size=$size --iterations=$iterations --label=$label "$@" \
         || echo "run.sh: runcpu exited $? for label $label" 1>&2
+    bc_after $label
     new=$(ls "$out"/result/*.csv 2>/dev/null | grep -vxF "$before" || true)
     if [ -n "$new" ]; then status $label $new >> "$out/status.txt"
     else echo "run.sh: no results for label $label" 1>&2; failed=1; fi
