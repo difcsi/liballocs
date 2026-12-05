@@ -1,4 +1,4 @@
-import contextlib, io, json, os, tempfile, unittest
+import contextlib, io, json, os, subprocess, sys, tempfile, unittest
 
 import export
 
@@ -108,6 +108,91 @@ class ExportTest(unittest.TestCase):
         self.assertIn("line 2", err)
         self.assertIn("line 3", err)
         self.assertEqual(len(err.strip().splitlines()), 2)
+
+    def test_build_failed_with_benchmarks(self):
+        data, _ = self.run_export([rec(build="failed", benches={"b": bench()})])
+        self.assertEqual(len(data["series"]), 4)
+        for s in data["series"]:
+            self.assertEqual([(p["value"], p["status"]) for p in s["points"]],
+                             [(None, "build-failed")])
+
+    def test_benchmark_in_some_records(self):
+        data, _ = self.run_export([
+            rec(date="2026-11-29T02:00:00Z", benches={"a": bench(), "b": bench()}),
+            rec(benches={"a": bench()})])
+        self.assertEqual(len(self.get(data, "a", "cil/base")["points"]), 2)
+        pts = self.get(data, "b", "cil/base")["points"]
+        self.assertEqual([p["date"] for p in pts], ["2026-11-29T02:00:00Z"])
+
+    def test_denominator_status(self):
+        b = bench()
+        b["cil"] = {"status": "build-failed", "time_s": None, "rss_kb": None}
+        b["allocs"]["status"] = "ok"
+        data, _ = self.run_export([rec(benches={"b": b})])
+        for var, st in (("allocs/cil", "build-failed"), ("cil/base", "build-failed"),
+                        ("allocs/base", "ok")):
+            self.assertEqual(self.get(data, "b", var)["points"][0]["status"], st)
+        # numerator's non-ok status wins over the denominator's
+        b["base"] = {"status": "run-failed", "time_s": None, "rss_kb": None}
+        data, _ = self.run_export([rec(benches={"b": b})])
+        self.assertEqual(self.get(data, "b", "cil/base")["points"][0]["status"],
+                         "build-failed")
+        self.assertEqual(self.get(data, "b", "allocs/cil")["points"][0]["status"],
+                         "build-failed")
+        self.assertEqual(self.get(data, "b", "allocs/base")["points"][0]["status"],
+                         "run-failed")
+
+    def test_null_or_zero_time_on_ok_pair(self):
+        b = bench()
+        b["base"]["time_s"] = 0
+        b["allocs"]["time_s"] = None
+        data, _ = self.run_export([rec(benches={"b": b})])
+        for var in ("cil/base", "allocs/cil", "allocs/base"):
+            p = self.get(data, "b", var)["points"][0]
+            self.assertEqual((p["value"], p["status"]), (None, "run-failed"))
+
+    def test_missing_history_file(self):
+        d = tempfile.mkdtemp()
+        out = os.path.join(d, "o.json")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(export.main([os.path.join(d, "nope.jsonl"), out]), 0)
+        with open(out) as f:
+            data = json.load(f)
+        self.assertEqual((data["updated"], data["series"], data["note"]), (None, [], NOTE))
+        self.assertIn("no history file", err.getvalue())
+
+    def test_benchmarks_sorted(self):
+        data, _ = self.run_export([rec(benches={"541.leela_r": bench(),
+                                                "505.mcf_r": bench(), "502.gcc_r": bench()})])
+        names = [s["benchmark"] for s in data["series"]]
+        self.assertEqual(names, sorted(names))
+        self.assertEqual(names[0], "502.gcc_r")
+        self.assertEqual(names[-1], "541.leela_r")
+
+    def test_write_failure_cleans_up(self):
+        d = tempfile.mkdtemp()
+        hist = os.path.join(d, "h.jsonl")
+        with open(hist, "w") as f:
+            f.write(json.dumps(rec(benches={"b": bench()})) + "\n")
+        out = os.path.join(d, "outdir")
+        os.mkdir(out)  # os.replace onto a directory fails
+        r = subprocess.run([sys.executable, export.__file__, hist, out],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(sorted(os.listdir(d)), ["h.jsonl", "outdir"])
+
+    def test_output_mode_follows_umask(self):
+        old = os.umask(0o027)
+        try:
+            d = tempfile.mkdtemp()
+            hist, out = os.path.join(d, "h.jsonl"), os.path.join(d, "o.json")
+            open(hist, "w").close()
+            with contextlib.redirect_stderr(io.StringIO()):
+                export.main([hist, out])
+        finally:
+            os.umask(old)
+        self.assertEqual(os.stat(out).st_mode & 0o777, 0o640)
 
 
 if __name__ == "__main__":
