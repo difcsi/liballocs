@@ -35,8 +35,9 @@ concurrency:
 # SPEC CPU2017 on a liballocs tree, on the self-hosted runner on er-colo-inf01 (see ci.yml). Weekly runs
 # measure the upstream master tip; dispatch and push runs are recorded but never used as the baseline.
 # Results accumulate in /bench/results; /bench/scratch/run holds SPEC binaries, so it is never uploaded
-# and always removed. A run whose repo, ref, commit, setting and harness (bench/spec + CI image) are
-# already in the history is skipped, unless dispatched with force.
+# and always removed; /bench/cache keeps SPEC binaries on purpose: never archive, upload or share it.
+# A run whose repo, ref, commit, setting and harness (bench/spec + CI image) are already in the history
+# is skipped, unless dispatched with force.
 jobs:
   bench:
     runs-on: [self-hosted, liballocs]
@@ -199,7 +200,8 @@ jobs:
           fi
           touch /bench/dash/publish.request
       
-      # also after a skip, a cancel or a failed decide: no SPEC binaries outlive a killed run
+      # also after a skip, a cancel or a failed decide: the run's output dir does not outlive a killed run
+      # (the SPEC binaries kept in /bench/cache do, by design)
       - name: Clean up
         if: always()
         run: rm -rf /bench/scratch/run
