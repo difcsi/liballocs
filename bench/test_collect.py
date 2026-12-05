@@ -1,5 +1,7 @@
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -68,7 +70,8 @@ class TestCollect(unittest.TestCase):
     def test_multi_command_rss_max(self):
         r, _ = record(os.path.join(data, "ok"))
         gcc = r["benchmarks"]["502.gcc_r"]
-        # base: three commands per iteration, maxima 300, 280, 400
+        # base: three commands per iteration, maxima 300, 280, 400, each
+        # first in its iteration (interleaved chunks would give 60)
         self.assertEqual(gcc["base"]["rss_kb"], 300)
         # cil: maxima 5100, 5000, 5300
         self.assertEqual(gcc["cil"]["rss_kb"], 5100)
@@ -128,16 +131,45 @@ class TestCollect(unittest.TestCase):
 
     def test_rss_setup_lines_ignored(self):
         r, err = record(os.path.join(data, "setup"))
-        # four lines for three iterations: the first is a setup command
-        self.assertEqual(r["benchmarks"]["505.mcf_r"]["base"]["rss_kb"], 612200)
+        # seven lines for three iterations: the first is a setup command
+        # (dropping the last instead would give 300)
+        self.assertEqual(r["benchmarks"]["505.mcf_r"]["base"]["rss_kb"], 250)
         self.assertEqual(err, "note: 505.mcf_r base: ignoring 1 setup rss line(s)\n")
 
     def test_rss_fewer_lines_than_iterations_warns(self):
         r, err = record(os.path.join(data, "fewer"))
         # two lines for three iterations: overall max for every iteration
         self.assertEqual(r["benchmarks"]["505.mcf_r"]["base"]["rss_kb"], 700000)
-        self.assertRegex(err, r"^collect\.py: 505\.mcf_r base: 2 rss lines for 3 iterations")
+        self.assertRegex(err, r"^collect\.py: warning: 505\.mcf_r base: 2 rss lines for 3 iterations")
         self.assertEqual(len(err.strip().split("\n")), 1)
+
+    def test_no_csvs_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            r, err = record(d)
+        self.assertEqual(r["liballocs_build"], "ok")
+        self.assertEqual(sorted(r["benchmarks"]), sorted(default_benchmarks))
+        for b in r["benchmarks"].values():
+            for res in b.values():
+                self.assertEqual(res["status"], "run-failed")
+        self.assertRegex(err, r"^collect\.py: warning: no runcpu CSVs under "
+                         + re.escape(os.path.join(d, "result")) + ": ")
+        self.assertEqual(len(err.strip().split("\n")), 1)
+
+    def test_missing_log_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "out")
+            shutil.copytree(os.path.join(data, "failed"), out)
+            os.remove(os.path.join(out, "result", "CPU2017.003.log"))
+            r, err = record(out)
+        # without the log a miscompare is only a failed run
+        self.assertEqual(r["benchmarks"]["505.mcf_r"]["allocs"]["status"], "run-failed")
+        self.assertEqual(r["benchmarks"]["538.imagick_r"]["allocs"]["status"],
+                         "build-failed")
+        self.assertRegex(err, r"^collect\.py: warning: .*CPU2017\.003\.intrate\.train\.csv: "
+                         r"4 failed run\(s\) but no log .*CPU2017\.003\.log")
+        # base and cil dropped no runs, so their missing logs are fine
+        self.assertEqual(len(err.strip().split("\n")), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
