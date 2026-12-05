@@ -193,6 +193,18 @@ struct alaska_site_entry
 static struct alaska_site_entry alaska_site_table[ALASKA_SITE_TABLE_SIZE];
 static pthread_mutex_t alaska_site_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* A forgotten record leaves a tombstone, not an empty slot: an empty slot ends
+ * every probe chain through it, and the records past it would be lost. Lookups
+ * pass over tombstones; a new record takes the first one on its chain. Keys are
+ * handles or 8-aligned bases, never 1. Too many tombstones make every chain long:
+ * then the table is rebuilt without them. */
+#define ALASKA_SITE_TOMBSTONE ((void *) 1)
+static long alaska_site_tombstones;
+static struct alaska_site_entry alaska_site_scratch[ALASKA_SITE_TABLE_SIZE];
+
+static inline void *alaska_site_key(struct alaska_site_entry *e)
+{ return __atomic_load_n(&e->key, __ATOMIC_RELAXED); }
+
 /* The key of the object at backing base `base`: its handle when it has one
  * (the handle with offset 0, which is the same however far the object has
  * moved), else the base itself. Takes no lock, so it is safe wherever the
@@ -216,26 +228,52 @@ static unsigned alaska_site_hash(void *key)
 	return (unsigned) (x >> (64 - ALASKA_SITE_TABLE_BITS)) & ALASKA_SITE_TABLE_MASK;
 }
 
+/* Under alaska_site_lock. */
+static void alaska_site_rebuild(void)
+{
+	memcpy(alaska_site_scratch, alaska_site_table, sizeof alaska_site_table);
+	memset(alaska_site_table, 0, sizeof alaska_site_table);
+	__atomic_store_n(&alaska_site_tombstones, 0, __ATOMIC_RELAXED);
+	for (unsigned j = 0; j < ALASKA_SITE_TABLE_SIZE; ++j)
+	{
+		struct alaska_site_entry *s = &alaska_site_scratch[j];
+		if (s->key == NULL || s->key == ALASKA_SITE_TOMBSTONE) continue;
+		unsigned h = alaska_site_hash(s->key);
+		for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
+		{
+			struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
+			if (e->key == NULL) { *e = *s; break; }
+		}
+	}
+}
+
 void __alaska_allocator_record_object(void *base, const void *site, unsigned long size)
 {
 	if (!base) return;
 	void *key = alaska_object_key(base);
 	pthread_mutex_lock(&alaska_site_lock);
+	if (__atomic_load_n(&alaska_site_tombstones, __ATOMIC_RELAXED) > ALASKA_SITE_TABLE_SIZE / 4)
+		alaska_site_rebuild();
 	unsigned h = alaska_site_hash(key);
+	struct alaska_site_entry *slot = NULL;
 	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
 	{
 		struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
-		if (e->key == NULL || e->key == key)
-		{
-			e->key = key;
-			e->site = site;
-			e->size = size;
-			pthread_mutex_unlock(&alaska_site_lock);
-			return;
-		}
+		void *k = alaska_site_key(e);
+		if (k == key) { slot = e; break; }
+		if (k == ALASKA_SITE_TOMBSTONE && !slot) slot = e;
+		if (k == NULL) { if (!slot) slot = e; break; }
 	}
-	/* Table full: drop the record. get_info degrades to type=NULL and the
-	 * (rounded-up) size class. */
+	/* slot NULL: table full. Drop the record; get_info degrades to type=NULL
+	 * and the (rounded-up) size class. */
+	if (slot)
+	{
+		if (alaska_site_key(slot) == ALASKA_SITE_TOMBSTONE)
+			__atomic_fetch_sub(&alaska_site_tombstones, 1, __ATOMIC_RELAXED);
+		slot->site = site;
+		slot->size = size;
+		__atomic_store_n(&slot->key, key, __ATOMIC_RELEASE);
+	}
 	pthread_mutex_unlock(&alaska_site_lock);
 }
 
@@ -248,8 +286,14 @@ void __alaska_allocator_forget_object(void *base)
 	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
 	{
 		struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
-		if (e->key == NULL) break;       /* end of probe chain */
-		if (e->key == key) { e->key = NULL; e->site = NULL; e->size = 0; break; }
+		void *k = alaska_site_key(e);
+		if (k == NULL) break;       /* end of probe chain */
+		if (k == key)
+		{
+			__atomic_store_n(&e->key, ALASKA_SITE_TOMBSTONE, __ATOMIC_RELAXED);
+			__atomic_fetch_add(&alaska_site_tombstones, 1, __ATOMIC_RELAXED);
+			break;
+		}
 	}
 	pthread_mutex_unlock(&alaska_site_lock);
 }
@@ -265,8 +309,9 @@ static _Bool alaska_lookup_object(void *base, const void **out_site, unsigned lo
 	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
 	{
 		struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
-		if (e->key == NULL) break;
-		if (e->key == key)
+		void *k = alaska_site_key(e);
+		if (k == NULL) break;
+		if (k == key)
 		{
 			if (out_site) *out_site = e->site;
 			if (out_size) *out_size = e->size;
