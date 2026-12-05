@@ -50,6 +50,8 @@ jobs:
     steps:
       - name: Checkout bench scripts
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       
       - name: Checkout measured tree with submodules
         uses: actions/checkout@v4
@@ -58,6 +60,7 @@ jobs:
           ref: ${{ env.REF }}
           path: tree
           submodules: recursive
+          persist-credentials: false
       
       # the runner keeps its checkout between runs, so start from clean submodules too;
       # uid 1003 doesn't own the checkout, so git needs telling it is safe
@@ -116,7 +119,7 @@ jobs:
       - name: Request publishing
         if: always()
         run: |
-          if [ -f /bench/dash/publish.status ]; then
+          if [ -f /bench/dash/publish.status ] && [ ! -L /bench/dash/publish.status ]; then
               echo "last publish (previous run): $(head -n 1 /bench/dash/publish.status)" >> "$GITHUB_STEP_SUMMARY"
           fi
           touch /bench/dash/publish.request
