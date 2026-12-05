@@ -210,7 +210,12 @@ in the container), one JSON record per run: `schema` (1), `project`, `date`,
 `repo`, `ref`, `commit` (full SHA of the measured tree), `scheduled` (false for
 dispatch and push runs), `setting`, `core`, `harness` (below; records from before
 it existed have none, read as `""`), `loadavg`, `liballocs_build` (`ok` or
-`failed`) and `benchmarks` (`{benchmark: {label: {status, time_s, rss_kb}}}`).
+`failed`), `harness_run` (`ok`; `failed` if `run.sh` exited non-zero or a label
+left no results; `not-run` after a failed build; records from before it have
+none, read as `ok`) and `benchmarks` (`{benchmark: {label: {status, time_s,
+rss_kb}}}`). A record whose harness run failed keeps what results there are,
+but is not a measurement: it is not skipped on, not in the baseline and not on
+the dashboard.
 The run's output directory, `~/opt/liballocs-bench/scratch/run`,
 holds SPEC binaries; it is removed after every run and never uploaded.
 
@@ -218,9 +223,9 @@ A run is skipped when nothing it would measure has changed. Before cloning or
 building anything, the job resolves `ref` to a commit (`git ls-remote`; a branch
 before a tag of that name, a full SHA as itself) and asks `unchanged.py` whether
 the history already holds a record that counts: same `repo`, `ref`, `commit`,
-`setting` and `harness`, and a tree that built (a failed build is always retried:
-a genuine one fails again within minutes, and one caused by the machine must not
-stick). For a scheduled run only scheduled records count, so the weekly series
+`setting` and `harness`, a tree that built and a harness run that finished (a
+failed build or run is always retried: a genuine failure comes back within
+minutes, and one caused by the machine must not stick). For a scheduled run only scheduled records count, so the weekly series
 (and the baseline, which is made of scheduled runs) has every commit the weekly
 job sees, even one dispatched by hand first; for a dispatch or push run any
 record counts. If one does, every later step except the clean-up is skipped, the
@@ -228,7 +233,7 @@ job summary says `Skipped: unchanged since <date> (<commit>)` (the newest record
 that counts) and the job is green. Otherwise the summary says why it ran
 (`changed: ...`: no history, no earlier run of that repo/ref/setting, a new
 commit, a changed harness, only an unscheduled run of this commit, or the last
-run of this commit did not build) and the tree is checked out at exactly the
+run of this commit did not build or did not finish) and the tree is checked out at exactly the
 resolved commit. To run anyway, dispatch with `force` set; the summary then
 says `Forced: unchanged since ...`. A cancelled or timed-out run records nothing,
 so it does not count either; the clean-up (removing the output directory)

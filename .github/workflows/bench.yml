@@ -150,13 +150,15 @@ jobs:
           exit $rc
       
       # !cancelled(), not always(): a cancelled or timed-out run must not leave a record (it would count as
-      # measured); a failed build or run.sh is continue-on-error, so it still gets here and is recorded
+      # measured); a failed build or run.sh is continue-on-error, so it still gets here and is recorded,
+      # a failed run.sh as harness_run failed, which counts as not measured
       - name: Collect results
         id: collect
         if: ${{ !cancelled() && steps.decide.outputs.skip == 'false' }}
         env:
           SCHEDULED: ${{ github.event_name == 'schedule' }}
           BUILT: ${{ steps.build.outcome == 'success' }}
+          RUN_FAILED: ${{ steps.run.outcome == 'failure' }}
           SHA: ${{ steps.decide.outputs.sha }}
           HARNESS: ${{ steps.decide.outputs.harness }}
         # no record without a measured commit (the tree checkout failed: an infrastructure error)
@@ -166,6 +168,7 @@ jobs:
           set --
           [ "$SCHEDULED" = true ] || set -- "$@" --dispatch
           [ "$BUILT" = true ] || set -- "$@" --tree-build-failed
+          [ "$RUN_FAILED" != true ] || set -- "$@" --run-failed
           mkdir -p "$(dirname "$HISTORY")"
           python3 bench/collect.py --out-dir /bench/scratch/run --repo "$REPO" --ref "$REF" \
               --commit "$SHA" --setting "$SETTING" --core "$BENCH_CORE" --harness "$HARNESS" \
