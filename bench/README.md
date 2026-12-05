@@ -131,6 +131,29 @@ holds SPEC binaries; it is removed after every run and never uploaded.
 summary. Alerting (`--alert`) is off until the thresholds are calibrated, so
 for now the check only goes red on an unreadable or empty history.
 
+runcpu's console output goes to `~/opt/liballocs-bench/scratch/run.log`, not
+the job log: on a failed run it prints the failing commands' output and
+environment. The job log shows only runcpu's progress lines and run.sh's own
+messages. The log is overwritten by the next run.
+
+The first run (push, fork master ba70a34, `test`, machine otherwise idle at the
+end) took 36 minutes: checkout 44 s (the measured tree and its submodules are
+cloned afresh every run, since the bench scripts' checkout cleans the
+workspace), build 7 min, `run.sh` 28 min, the rest seconds. Statuses:
+
+| benchmark       | base | cil          | allocs       |
+|-----------------|------|--------------|--------------|
+| 500.perlbench_r | ok   | ok           | run-failed   |
+| 502.gcc_r       | ok   | build-failed | build-failed |
+| 505.mcf_r       | ok   | ok           | run-failed   |
+| 519.lbm_r       | ok   | ok           | ok           |
+| 525.x264_r      | ok   | ok           | build-failed |
+| 538.imagick_r   | ok   | ok           | build-failed |
+| 544.nab_r       | ok   | ok           | build-failed |
+| 557.xz_r        | ok   | ok           | build-failed |
+
+(the causes are under Known failures).
+
 ## Running a paper measurement
 
 Run `run.sh` by hand at the `paper` setting (ref size, 5 iterations), on a
