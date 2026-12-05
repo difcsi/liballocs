@@ -86,6 +86,16 @@ class T(unittest.TestCase):
         self.assertRegex(out, r"519\.lbm_r +4 ")
         self.assertEqual(self.last(out), "threshold: 0.05")
 
+    def test_zero_overhead_not_measured(self):
+        for f in ("time_s", "rss_kb"):
+            h = [rec({"519.lbm_r": (1.2, 1.1), "505.mcf_r": (1.0, 1.0)}, n=i) for i in range(5)]
+            h[2]["benchmarks"]["505.mcf_r"]["allocs"][f] = 0
+            rc, out, err = self.run_spread(h)
+            self.assertEqual(rc, 0, f)
+            self.assertRegex(out, r"505\.mcf_r +5 +not measured +not measured")
+            self.assertIn("505.mcf_r: zero", err)
+            self.assertEqual(self.last(out), "threshold: 0.05")
+
     def test_mixed_commits(self):
         h = self.runs([1.0] * 5)
         h[2]["commit"] = "b" * 40
