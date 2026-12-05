@@ -148,8 +148,13 @@ without the cache (`run.sh: <label>: not cached (not in
 BENCH_CACHE_LABELS)`). A word that is not a label stops run.sh before it
 does anything. `BENCH_CACHE_KEEP` (default 3; a whole number from 1 to
 9999, anything else warns and means 3) entries are kept per label, the
-most recently used. `rm -rf` of the cache directory is safe when no run is using it. At
-`test` size, 505.mcf_r, 519.lbm_r, 544.nab_r and 557.xz_r make entries of
+most recently used. `rm -rf` of the cache directory is safe when no run is
+using it.
+
+The cache holds SPEC binaries and their metadata, kept until evicted: like
+`<out-dir>`, never archive, upload or share it.
+
+At `test` size, 505.mcf_r, 519.lbm_r, 544.nab_r and 557.xz_r make entries of
 2 MB (`base`, `cil`) and 18 MB (`allocs`, 13 MB of it metadata); for all
 eight benchmarks expect about 70 MB, 80 MB and several hundred MB
 (502.gcc_r's `allocs` binary alone is 147 MB).
@@ -206,12 +211,25 @@ reused unless toolsub or CIL changed, and `allocs` is built again. `allocs`
 is not cached in the job: its key has the tree's `HEAD` and the contents of
 the built tools, and a fresh build of the same commit does not give the same
 tools, so an entry stored by the job could never be reused, only evicted.
+So a rerun of the same commit (forced, or after a harness change) also builds
+`allocs` again. The build retry has not yet fired in a real run: the fork's
+tree has the fix for that race, and no weekly run of the upstream tree, which
+lacks it, has happened yet.
 
 `workflow_dispatch` takes any `repo`, `ref` and `setting` (`ci` or `test`; a
 `paper` run would not finish within the job's 10 h limit, so it is done by
-hand, see "Running a paper measurement"). Until the workflow is on master, a push to `bench-spec` also runs it,
-on fork master at the `test` size. Dispatch and push runs are recorded but
-marked as such, and never used as the baseline.
+hand, see "Running a paper measurement"). Until the workflow is on master, a
+push to `bench-spec` also runs it, on fork master at the `test` size.
+Dispatch and push runs are recorded but marked as such, and never used as the
+baseline.
+
+Dispatch only trees you trust. The measured tree's build and its `allocscc`
+run inside the job with `/bench` writable, so a hostile tree could append or
+alter records in the history, change the dashboard data that the host hook
+publishes, or plant binaries in the cached `base` and `cil` entries that later
+runs of other trees reuse. It cannot reach the host beyond `/bench`. After
+measuring a tree you do not trust, `rm -rf ~/opt/liballocs-bench/cache` (no
+run must be using it) and check the history's last records by hand.
 
 The history is `~/opt/liballocs-bench/results/liballocs.jsonl` (`/bench/results`
 in the container), one JSON record per run: `schema` (1), `project`, `date`,
@@ -223,8 +241,7 @@ left no results; `not-run` after a failed build; records from before it have
 none, read as `ok`) and `benchmarks` (`{benchmark: {label: {status, time_s,
 rss_kb}}}`). A record whose harness run failed keeps what results there are,
 but is not a measurement: it is not skipped on, not in the baseline and not on
-the dashboard.
-The run's output directory, `~/opt/liballocs-bench/scratch/run`,
+the dashboard. The run's output directory, `~/opt/liballocs-bench/scratch/run`,
 holds SPEC binaries; it is removed after every run and never uploaded.
 
 A run is skipped when nothing it would measure has changed. Before cloning or
@@ -233,16 +250,17 @@ before a tag of that name, a full SHA as itself) and asks `unchanged.py` whether
 the history already holds a record that counts: same `repo`, `ref`, `commit`,
 `setting` and `harness`, a tree that built and a harness run that finished (a
 failed build or run is always retried: a genuine failure comes back within
-minutes, and one caused by the machine must not stick). For a scheduled run only scheduled records count, so the weekly series
-(and the baseline, which is made of scheduled runs) has every commit the weekly
-job sees, even one dispatched by hand first; for a dispatch or push run any
-record counts. If one does, every later step except the clean-up is skipped, the
+minutes, and one caused by the machine must not stick). For a scheduled run
+only scheduled records count, so the weekly series (and the baseline, which is
+made of scheduled runs) has every commit the weekly job sees, even one
+dispatched by hand first; for a dispatch or push run any record counts. If one
+does, every later step except the clean-up is skipped, the
 job summary says `Skipped: unchanged since <date> (<commit>)` (the newest record
 that counts) and the job is green. Otherwise the summary says why it ran
 (`changed: ...`: no history, no earlier run of that repo/ref/setting, a new
 commit, a changed harness, only an unscheduled run of this commit, or the last
-run of this commit did not build or did not finish) and the tree is checked out at exactly the
-resolved commit. To run anyway, dispatch with `force` set; the summary then
+run of this commit did not build or did not finish) and the tree is checked
+out at exactly the resolved commit. To run anyway, dispatch with `force` set; the summary then
 says `Forced: unchanged since ...`. A cancelled or timed-out run records nothing,
 so it does not count either; the clean-up (removing the output directory)
 runs after every run, skipped, cancelled or failed.
@@ -260,12 +278,35 @@ below) are not.
 summary. Alerting (`--alert`) is off until the thresholds are calibrated, so
 for now the check only goes red on an unreadable or empty history.
 
+The rule. The newest record is checked against the earlier scheduled `ci`
+records whose tree built and whose harness run finished:
+
+- red regardless of history: the tree did not build (`liballocs build
+  failed`); `run.sh` did not finish (`harness run failed`); a benchmark is
+  `newly broken`: ok under all three labels in the last of those records,
+  and not now (or missing from the run). An unfinished run is not checked for
+  newly broken benchmarks.
+- red once there is a baseline: `allocs/base` time or RSS above the
+  baseline's median times 1 + T. T (`--threshold`) is set by calibration, see
+  below. The baseline is the last 5 (`--window`) of those records with the
+  same `harness` as the new one (records without `harness` form their own
+  group); per benchmark a record counts only where all three labels are ok.
+  With fewer than 5 the summary says `warming up (k/5): no time or rss check
+  yet`, or `warming up after a harness change (k/5): ...` when the records
+  are there but from another harness: a new harness or CI image starts its
+  baseline afresh rather than being compared with the old one.
+- a dispatch or push run, or any setting but `ci`, is never red: its summary
+  says `not a scheduled ci run: informational`.
+
+Without `--alert` a red result reads `would fail (n)` and the job stays green.
+
 runcpu's console output goes to `~/opt/liballocs-bench/scratch/run.log`, not
 the job log: on a failed run it prints the failing commands' output and
 environment. The job log shows only the exact progress and status lines that
 `spec/logfilter.sh` lets through (runcpu's, and run.sh's own `run.sh: `
 messages). The log is mode 600 and overwritten by the next run; it may contain
-benchmark output and the job's environment, so never share, upload or paste it.
+benchmark output and the job's environment (`run.sh` is started without the
+runner's token variables), so never share, upload or paste it.
 
 The first run (push, fork master ba70a34, `test`, machine otherwise idle at the
 end) took 36 minutes: checkout 44 s (the measured tree and its submodules are
@@ -285,12 +326,17 @@ workspace), build 7 min, `run.sh` 28 min, the rest seconds. Statuses:
 
 (the causes are under Known failures).
 
+The upstream tip, 8a6c4ee, built and run by hand in the CI container at `test`
+size, gave the same statuses cell for cell (base 8/8, cil 7/8, allocs 1/8 ok). It lacks the
+fix for toolsub's `make -j` race, hence the job's build retry.
+
 ## Running a paper measurement
 
 Run `run.sh` by hand at the `paper` setting (ref size, 5 iterations), on a
-quiet machine, pinned with `BENCH_CORE` to a core nothing else uses:
+quiet machine, pinned with `BENCH_CORE` to a core nothing else uses, not the
+weekly job's core 5:
 
-    sg docker -c 'docker run --rm --user 1003 -e HOME=/tmp -e BENCH_CORE=5 \
+    sg docker -c 'docker run --rm --user 1003 -e HOME=/tmp -e BENCH_CORE=3 \
         -v /usr/local/src/spec-cpu2017:/usr/local/src/spec-cpu2017:ro \
         -v $HOME/opt/liballocs-bench:$HOME/opt/liballocs-bench \
         -v <checkout>:/w -w /w \
@@ -305,6 +351,12 @@ numbers as "SPEC CPU2017 estimates": the runs are not reportable, and
 `-march=native` ties them to this CPU. Before removing the output directory,
 copy out what is kept: `result/` (the CSV and text reports) and `rss/rss.txt`.
 Nothing else in it may leave the machine.
+
+A paper run takes the best part of a day. Keep the workflow from running
+meanwhile, and during calibration runs: disable it (the Actions page,
+"Disable workflow"; enable it again after) or at least avoid Sunday 02:17
+UTC and do not push to or dispatch it, since a job building and running SPEC
+next to the measurement disturbs both.
 
 ## Dashboard publishing
 
