@@ -635,13 +635,18 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
  * heap query -- so the in-barrier GC reclaim (rt/refcount.cpp) can call it with
  * the world stopped. Weak-imported there, so Alaska built without liballocs just
  * reclaims as before. */
+/* Read once, here: getenv and stdio are not safe with the world stopped. */
+static _Bool alaska_reclaim_debug;
+static void __attribute__((constructor)) alaska_read_reclaim_debug(void)
+{ alaska_reclaim_debug = getenv("RECLAIM_DEBUG") != NULL; }
+
 int __liballocs_alaska_manual_pinned(void *base)
 {
 	struct insert *ins = alaska_lifetime_insert(base);
 	if (!ins) return 0;
-	if (getenv("RECLAIM_DEBUG"))
+	if (alaska_reclaim_debug)
 	{
-		fprintf(stderr, "[pin?] base=%p ins=%p lp=%02x\n",
+		debug_printf(0, "[pin?] base=%p ins=%p lp=%02x\n",
 			base, (void*) ins, (unsigned) ins->common.lifetime_policies);
 	}
 	return (ins->common.lifetime_policies & MANUAL_DEALLOCATION_FLAG) != 0;
