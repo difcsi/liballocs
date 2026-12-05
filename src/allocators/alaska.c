@@ -138,12 +138,20 @@ _Static_assert(sizeof(struct insert) == 8,
 #endif
 
 /* Bytes Alaska reserves at the end of each object for our insert. Newer Alaska
- * says; older Alaska does not, and always reserves sizeof (struct insert). */
+ * says; older Alaska does not, and always reserves sizeof (struct insert).
+ * Cached (plus one, so 0 means not yet) once libalaska has answered. */
+static unsigned long alaska_insert_reserve_plus1;
 static unsigned long alaska_insert_reserve(void)
 {
+	unsigned long r = __atomic_load_n(&alaska_insert_reserve_plus1, __ATOMIC_RELAXED);
+	if (r) return r - 1;
 	alaska_resolve_syms();
-	return pf_alaska_liballocs_insert_reserve ? pf_alaska_liballocs_insert_reserve()
-		: sizeof (struct insert);
+	if (pf_alaska_liballocs_insert_reserve) r = pf_alaska_liballocs_insert_reserve();
+	else if (alaska_syms_resolved) r = sizeof (struct insert);
+	else return sizeof (struct insert); /* libalaska not loaded yet: don't cache */
+	/* Racing first users all store the same value. */
+	__atomic_store_n(&alaska_insert_reserve_plus1, r + 1, __ATOMIC_RELAXED);
+	return r;
 }
 
 _Bool __alaska_allocator_hosts_insert(void)
