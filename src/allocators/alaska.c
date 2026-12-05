@@ -551,12 +551,15 @@ struct allocator __alaska_heap_allocator = {
 /* loop), so there is no bigalloc covering backing pointers until we make one.*/
 /* When a query for an un-indexed address arrives, __liballocs_get_alloc_info */
 /* calls __liballocs_notify_unindexed_address, which dispatches here. We claim */
-/* the containing Alaska page (2 MiB) as a bigalloc owned by this allocator    */
+/* the containing Alaska page (2 MiB, or the 2 MiB around a smaller one) as a  */
+/* bigalloc owned by this allocator                                           */
 /* and return 1; the query then retries and routes to get_info. Doing this at */
 /* query time -- not from Alaska's runtime context -- keeps us clear of the    */
 /* re-entrancy the mmap allocator guards against. Page-granular claims also    */
 /* stay well under liballocs' max-bigalloc size (~4 GiB < Alaska's 8 GiB heap).*/
 /* ------------------------------------------------------------------------- */
+
+#define ALASKA_CLAIM_GRANULE (2ul << 20) /* older Alaska's page size */
 
 _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
 {
@@ -596,6 +599,19 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
 	unsigned long page_size = 0;
 	if (pf_alaska_heap_page_extent((void *) ptr, &page_base, &page_size))
 	{
+		/* Newer Alaska's pages are 64 KiB: claimed one by one, they use up
+		 * NBIGALLOCS after 2 GiB. Claim the whole granule around the page. */
+		if (page_size < ALASKA_CLAIM_GRANULE)
+		{
+			uintptr_t hs = (uintptr_t) pf_alaska_heap_start();
+			uintptr_t he = hs + pf_alaska_heap_size();
+			uintptr_t b = (uintptr_t) ptr & ~(uintptr_t) (ALASKA_CLAIM_GRANULE - 1);
+			uintptr_t e = b + ALASKA_CLAIM_GRANULE;
+			if (b < hs) b = hs;
+			if (e > he) e = he;
+			page_base = (void *) b;
+			page_size = e - b;
+		}
 		/* Already claimed (e.g. by an earlier query into the same page)? Then the
 		 * leaf lookup simply hadn't been retried yet; report success. */
 		if (__lookup_deepest_bigalloc(ptr)) ret = 1;
