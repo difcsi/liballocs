@@ -555,8 +555,8 @@ struct allocator __alaska_heap_allocator = {
 /* loop), so there is no bigalloc covering backing pointers until we make one.*/
 /* When a query for an un-indexed address arrives, __liballocs_get_alloc_info */
 /* calls __liballocs_notify_unindexed_address, which dispatches here. We claim */
-/* the containing Alaska page (2 MiB, or the 2 MiB around a smaller one) as a  */
-/* bigalloc owned by this allocator                                           */
+/* the containing Alaska page, or the granule around it (alaska_claim_granule) */
+/* as a bigalloc owned by this allocator                                      */
 /* and return 1; the query then retries and routes to get_info. Doing this at */
 /* query time -- not from Alaska's runtime context -- keeps us clear of the    */
 /* re-entrancy the mmap allocator guards against. Page-granular claims also    */
@@ -564,7 +564,17 @@ struct allocator __alaska_heap_allocator = {
 /* 8 GiB, or 32 GiB in the newer runtime).                                    */
 /* ------------------------------------------------------------------------- */
 
-#define ALASKA_CLAIM_GRANULE (2ul << 20) /* older Alaska's page size */
+/* What we claim at a time: 2 MiB (older Alaska's page size), or 1/4096 of the
+ * heap if that is more, so a full heap (up to 4 TiB) needs at most 4096 of the
+ * NBIGALLOCS.
+ * A power of two, so a multiple of Alaska's page; capped well below the
+ * max-bigalloc size. */
+static unsigned long alaska_claim_granule(unsigned long heap_size)
+{
+	unsigned long g = 2ul << 20;
+	while (g < heap_size / 4096 && g < (1ul << 30)) g <<= 1;
+	return g;
+}
 
 _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
 {
@@ -606,12 +616,14 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
 	{
 		/* Newer Alaska's pages are 64 KiB: claimed one by one, they use up
 		 * NBIGALLOCS after 2 GiB. Claim the whole granule around the page. */
-		if (page_size < ALASKA_CLAIM_GRANULE)
+		unsigned long hz = pf_alaska_heap_size();
+		unsigned long g = alaska_claim_granule(hz);
+		if (page_size < g)
 		{
 			uintptr_t hs = (uintptr_t) pf_alaska_heap_start();
-			uintptr_t he = hs + pf_alaska_heap_size();
-			uintptr_t b = (uintptr_t) ptr & ~(uintptr_t) (ALASKA_CLAIM_GRANULE - 1);
-			uintptr_t e = b + ALASKA_CLAIM_GRANULE;
+			uintptr_t he = hs + hz;
+			uintptr_t b = (uintptr_t) ptr & ~(uintptr_t) (g - 1);
+			uintptr_t e = b + g;
 			if (b < hs) b = hs;
 			if (e > he) e = he;
 			page_base = (void *) b;
