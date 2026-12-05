@@ -72,12 +72,18 @@ def main(argv=None):
         print("check.py: no usable records in %s" % a.history, file=sys.stderr)
         return 2
     new, earlier = recs[-1], recs[:-1]
-    prev_list = [r for r in earlier if sched_ci(r) and not run_failed(r)]
-    prev = prev_list[-1] if prev_list else None
-    qual = [r for r in prev_list if r.get("liballocs_build") == "ok"]
-    base_recs = qual[-a.window:]
+    # scheduled ci runs that built and finished; newly broken is against the last of them
+    qual = [r for r in earlier if sched_ci(r) and not run_failed(r)
+            and r.get("liballocs_build") == "ok"]
+    prev = qual[-1] if qual else None
+    # time and rss only against the same harness (no harness field: its own group)
+    harness = new.get("harness", "")
+    same = [r for r in qual if r.get("harness", "") == harness]
+    base_recs = same[-a.window:]
     warming = len(base_recs) < a.window
+    changed = warming and len(same) < len(qual)
 
+    # build failed, harness run failed and newly broken are red during warm-up too
     red, rows = [], []
     if new.get("liballocs_build") == "failed":
         red.append("liballocs build failed")
@@ -93,9 +99,9 @@ def main(argv=None):
                 bt.append(rt); bm.append(rm)
         mt = statistics.median(bt) if bt else None
         mm = statistics.median(bm) if bm else None
-        if mt is not None and t is not None and t > mt * (1 + a.threshold):
+        if not warming and mt is not None and t is not None and t > mt * (1 + a.threshold):
             red.append("%s: time regression %s vs baseline %s" % (b, x(t), x(mt)))
-        if mm is not None and m is not None and m > mm * (1 + a.threshold):
+        if not warming and mm is not None and m is not None and m > mm * (1 + a.threshold):
             red.append("%s: rss regression %s vs baseline %s" % (b, x(m), x(mm)))
         if prev is not None and not run_failed(new) and all_ok(prev, b) and not all_ok(new, b):
             red.append("%s: newly broken" % b)
@@ -112,11 +118,12 @@ def main(argv=None):
            "| benchmark | cil/base | allocs/cil | allocs/base | rss allocs/base | status | Δ time vs baseline | Δ rss vs baseline |",
            "|---|---|---|---|---|---|---|---|"] + rows + [""]
     informational = not sched_ci(new)
-    fail = bool(red) and not warming and not informational
+    fail = bool(red) and not informational
     if informational:
         out.append("not a scheduled ci run: informational")
     if warming:
-        out.append("warming up (%d/%d)" % (len(base_recs), a.window))
+        out.append("warming up%s (%d/%d): no time or rss check yet"
+                   % (" after a harness change" if changed else "", len(base_recs), a.window))
     for line in red:
         out.append("- " + line)
     if fail and not a.alert:

@@ -147,5 +147,47 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("505.mcf_r: newly broken", s)
 
+    def test_baseline_per_harness(self):
+        h = self.base5(harness="h1")
+        rc, s, _ = self.run_check(h + [rec(1.50, harness="h2", n=6)], "--alert")
+        self.assertEqual(rc, 0)
+        self.assertIn("warming up after a harness change (0/5)", s)
+        self.assertNotIn("time regression", s)
+        h += [rec(1.50, harness="h2", n=6 + i) for i in range(5)]
+        rc, s, _ = self.run_check(h + [rec(1.55, harness="h2", n=11)], "--alert")
+        self.assertEqual((rc, "warming" in s), (0, False))
+        # back to h1: its own five records, not the h2 ones at 1.50
+        rc, s, _ = self.run_check(h + [rec(1.30, harness="h1", n=11)], "--alert")
+        self.assertEqual((rc, "warming" in s), (1, False))
+        rc, s, _ = self.run_check(h + [rec(1.60, harness="h2", n=11)], "--alert")
+        self.assertEqual(rc, 1)
+        self.assertIn("time regression 1.60x vs baseline 1.50x", s)
+
+    def test_records_without_harness_are_their_own_group(self):
+        h = self.base5() + [rec(1.50, harness="h1", n=6)]
+        rc, s, _ = self.run_check(h, "--alert")
+        self.assertEqual(rc, 0)
+        self.assertIn("warming up after a harness change (0/5)", s)
+        rc, s, _ = self.run_check(self.base5() + [rec(1.50, harness="", n=6)], "--alert")
+        self.assertEqual(rc, 1)
+
+    def test_build_failed_red_while_warming(self):
+        h = [rec(n=0), rec(build="failed", status="build-failed", n=1)]
+        rc, s, _ = self.run_check(h, "--alert")
+        self.assertEqual(rc, 1)
+        self.assertIn("warming up (1/5)", s)
+        self.assertIn("- liballocs build failed", s)
+
+    def test_newly_broken_red_while_warming(self):
+        rc, s, _ = self.run_check([rec(n=0), rec(status="validate-failed", n=1)], "--alert")
+        self.assertEqual(rc, 1)
+        self.assertIn("505.mcf_r: newly broken", s)
+
+    def test_newly_broken_skips_failed_build(self):
+        h = self.base5() + [rec(build="failed", status="build-failed", n=6)]
+        rc, s, _ = self.run_check(h + [rec(status="validate-failed", n=7)], "--alert")
+        self.assertEqual(rc, 1)
+        self.assertIn("505.mcf_r: newly broken", s)
+
 if __name__ == "__main__":
     unittest.main()
