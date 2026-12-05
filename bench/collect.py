@@ -150,11 +150,18 @@ def status_of(results, errors, iterations):
 def rss_of(bench, label, lines, iterations):
     if not lines:
         return None
-    if len(lines) % iterations:
-        warn("%s %s: %d rss lines do not split into %d iterations; using the "
-             "overall max for each (check rss.txt for a missing or extra "
-             "command)" % (bench, label, len(lines), iterations))
+    if len(lines) < iterations:
+        warn("%s %s: %d rss lines for %d iterations; using the overall max "
+             "for each (check rss.txt for missing commands)"
+             % (bench, label, len(lines), iterations))
         return max(lines)
+    # lines beyond a whole number per iteration come first, from one-off
+    # setup commands
+    extra = len(lines) % iterations
+    if extra:
+        print("note: %s %s: ignoring %d setup rss line(s)" % (bench, label, extra),
+              file=sys.stderr)
+        lines = lines[extra:]
     n = len(lines) // iterations
     return median([max(lines[i * n:(i + 1) * n]) for i in range(iterations)])
 
