@@ -113,8 +113,8 @@ for label in $labels; do
         --size=$size --iterations=$iterations --label=$label "$@" \
         || echo "run.sh: runcpu exited $? for label $label" 1>&2
     bc_after $label
-    new=$(ls "$out"/result/*.csv 2>/dev/null | grep -vxF "$before" || true)
-    if [ -n "$new" ]; then status $label $new >> "$out/status.txt"
+    mapfile -t new < <(ls "$out"/result/*.csv 2>/dev/null | grep -vxF "$before" || true)
+    if [ ${#new[@]} -gt 0 ]; then status "$label" "${new[@]}" >> "$out/status.txt"
     else echo "run.sh: no results for label $label" 1>&2; failed=1; fi
 done
 exit ${failed:-0}
