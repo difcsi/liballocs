@@ -1,0 +1,19 @@
+valid,0
+
+"SPEC CPU2017 Integer Rate Result"
+
+"Full Results Table"
+
+Benchmark,"Base # Copies","Est. Base Run Time","Est. Base Rate","Base Selected","Base Status","Peak # Copies","Est. Peak Run Time","Est. Peak Rate","Peak Selected","Peak Status",Description
+502.gcc_r,1,22.1,--,1,S,,,,,,"train iteration #1"
+502.gcc_r,1,22.0,--,0,S,,,,,,"train iteration #2"
+502.gcc_r,1,22.4,--,0,S,,,,,,"train iteration #3"
+505.mcf_r,1,42.0,--,0,S,,,,,,"train iteration #1"
+505.mcf_r,1,41.9,--,1,S,,,,,,"train iteration #2"
+505.mcf_r,1,40.1,--,0,S,,,,,,"train iteration #3"
+520.omnetpp_r,,,,,NR,,,,,NR
+520.omnetpp_r,,,,,NR,,,,,NR
+520.omnetpp_r,,,,,NR,,,,,NR
+
+"Run number:",003
+"runcpu command:","runcpu --config=liballocs.cfg --action=validate --noreportable --output_format=csv,txt --tune=base --copies=1 --size=train --iterations=3 --label=cil 502.gcc_r 505.mcf_r 519.lbm_r"

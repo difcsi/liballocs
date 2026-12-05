@@ -1,0 +1,7 @@
+505.mcf_r base 900000 0
+505.mcf_r base 100 0
+505.mcf_r base 200 0
+505.mcf_r base 300 0
+505.mcf_r base 150 0
+505.mcf_r base 250 0
+505.mcf_r base 120 0
