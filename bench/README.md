@@ -132,8 +132,10 @@ for now the check only goes red on an unreadable or empty history.
 
 runcpu's console output goes to `~/opt/liballocs-bench/scratch/run.log`, not
 the job log: on a failed run it prints the failing commands' output and
-environment. The job log shows only runcpu's progress lines and run.sh's own
-messages. The log is overwritten by the next run.
+environment. The job log shows only the exact progress and status lines that
+`spec/logfilter.sh` lets through (runcpu's, and run.sh's own `run.sh: `
+messages). The log is mode 600 and overwritten by the next run; it may contain
+benchmark output and the job's environment, so never share, upload or paste it.
 
 The first run (push, fork master ba70a34, `test`, machine otherwise idle at the
 end) took 36 minutes: checkout 44 s (the measured tree and its submodules are
