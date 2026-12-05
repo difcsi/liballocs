@@ -57,7 +57,13 @@ def main(argv=None):
             t, m = overheads(r, b)
             if t is not None and m is not None:
                 ts.append(t); ms.append(m)
-        st, sm = spr(ts), spr(ms)
+        # an allocs time or rss of 0 has no spread (max/min would divide by it)
+        if min(ts + ms, default=1) <= 0:
+            print("spread.py: %s: zero allocs time or rss in a run: not measured" % b,
+                  file=sys.stderr)
+            st = sm = None
+        else:
+            st, sm = spr(ts), spr(ms)
         if st is not None:
             largest[b] = max(st, sm)
         rows.append((b, str(len(ts)), p(st), p(sm)))

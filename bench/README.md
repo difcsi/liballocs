@@ -339,19 +339,29 @@ T = max(0.05, 2 × the largest spread), rounded up to a whole percent, where
 a spread is max/min − 1 of one benchmark's `allocs/base` time or RSS overhead
 over repeated runs of one commit on a quiet machine. Until ten such runs
 exist T is provisional at 5 % (the rule's floor), set in one place: the
-workflow's `BENCH_THRESHOLD`.
+workflow's `BENCH_THRESHOLD`. The procedure is ten runs; `spread.py` prints
+a T from 5 usable runs on, and below 5 marks it `provisional` and exits 1.
 
 To calibrate (keep the workflow from running meanwhile, see "Running a paper
 measurement"):
 
-1. ten times, on one built tree, in the CI container as under "Running"
-   (the same commit, harness and core every time; `$B` is
-   `~/opt/liballocs-bench`; a separate file, not the history):
+1. ten times, on one built tree, in the CI container as under "Running",
+   from the checkout of this repository (the same commit, harness and core
+   every time; `$B` is `~/opt/liballocs-bench`; a separate file, not the
+   history):
 
-       bench/spec/run.sh ci <tree> $B/scratch/cal
+       f=; bench/spec/run.sh ci <tree> $B/scratch/cal || f=--run-failed
        python3 bench/collect.py --out-dir $B/scratch/cal --repo <repo> --ref <ref> \
-           --commit <sha> --setting ci --core 5 --harness <harness> --dispatch \
+           --commit <sha> --setting ci --core 5 --harness <harness> --dispatch $f \
            --append $B/results/calibration.jsonl
+
+   `--run-failed` records a run whose `run.sh` failed as not measured, as the
+   job does, so `spread.py` leaves it out. `<harness>` is what the job
+   computes (bench.yml, "Decide whether to run"), run in the container:
+   `"$(git rev-parse HEAD:bench/spec)+${CI_IMAGE_BUILT:-unknown}"`; any
+   constant works for `spread.py`, which only needs it the same in every
+   record. After the last run, `rm -rf $B/scratch/cal`: it holds SPEC's
+   binaries and output, like the job's run directory.
 
 2. `python3 bench/spread.py $B/results/calibration.jsonl --markdown`:
    per benchmark, the runs with an overhead (all three labels ok) and the
