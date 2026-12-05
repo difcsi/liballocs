@@ -1,0 +1,16 @@
+valid,0
+
+"SPEC CPU2017 Floating Point Rate Result"
+
+"Full Results Table"
+
+Benchmark,"Base # Copies","Est. Base Run Time","Est. Base Rate","Base Selected","Base Status","Peak # Copies","Est. Peak Run Time","Est. Peak Rate","Peak Selected","Peak Status",Description
+508.namd_r,,,,,NR,,,,,NR
+508.namd_r,,,,,NR,,,,,NR
+508.namd_r,,,,,NR,,,,,NR
+519.lbm_r,1,10.1,--,0,S,,,,,,"train iteration #1"
+519.lbm_r,1,10.2,--,1,S,,,,,,"train iteration #2"
+519.lbm_r,1,10.3,--,0,S,,,,,,"train iteration #3"
+
+"Run number:",002
+"runcpu command:","runcpu --config=liballocs.cfg --action=validate --noreportable --output_format=csv,txt --tune=base --copies=1 --size=train --iterations=3 --label=base 502.gcc_r 505.mcf_r 519.lbm_r"
