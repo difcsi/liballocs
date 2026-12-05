@@ -93,6 +93,53 @@ written while runcpu sets up the run dirs, before any timed run of that
 label. A failing command ends its benchmark's run, so a failed benchmark
 has fewer lines.
 
+## Reusing builds
+
+With `BENCH_CACHE=<dir>` set, run.sh keeps each label's builds in
+`<dir>/<label>-<key>/` and restores them into a later run with the same
+key, so runcpu does not build them again. Unset or empty, nothing changes.
+The key is a hash of what the label's binaries are built from; the
+material is in clear in the entry's `MANIFEST`, so diffing two of them
+shows why they differ:
+
+| label    | key covers |
+|----------|------------|
+| all      | `spec/liballocs.cfg`, SPEC's `version.txt`, `cc -dumpfullversion` and `-dumpmachine`, `$CI_IMAGE_BUILT`, and the compiler variables of the environment if set (`CC`, `CPATH`, `LD_LIBRARY_PATH`, `CIL_LIBDIR`, ... see `buildcache.sh`) |
+| `base`   | nothing more: not the tree |
+| `cil`    | the tree's path, the checked-out commits of `contrib/toolsub` and `contrib/cil`, and `contrib/Makefile` (how it builds cilpp); a cilpp compile reads nothing else from the tree |
+| `allocs` | the tree's path and `HEAD`, every submodule's checked-out commit (`git submodule status --recursive`), the tree's `config.mk`, and the output directory |
+
+The output directory is in the `allocs` key because the binaries differ
+with it (their build ids do) and liballocs finds their metadata under
+`META_BASE=<out-dir>/meta`, which the entry carries in `meta/`. runcpu
+still checks its own option and binary hashes (kept in the entry's copy of
+the config, `<out-dir>/liballocs-<label>.cfg`) and builds anything they
+don't match.
+
+A label whose tree, or a submodule it depends on, has uncommitted changes
+to tracked files, or is not a git checkout, is built as without the cache,
+with a warning naming the directory. An entry that can't be restored, or
+whose binaries runcpu builds again anyway, gives a warning naming it:
+remove it. Failed builds are not kept, so they are tried again every run.
+
+`BENCH_CACHE_KEEP` (default 3) entries are kept per label, the most recently
+used. `rm -rf` of the cache directory is always safe. At `test` size,
+505.mcf_r, 519.lbm_r, 544.nab_r and 557.xz_r make entries of 2 MB (`base`,
+`cil`) and 18 MB (`allocs`, 13 MB of it metadata); for all eight
+benchmarks expect about 70 MB, 80 MB and several hundred MB (502.gcc_r's
+`allocs` binary alone is 147 MB).
+
+Those four benchmarks, all-fixes tree, machine mostly idle (runcpu's
+seconds per label, builds and runs; the runs are ~40 s of it):
+
+| label    | built | reused |
+|----------|-------|--------|
+| `base`   | 48 s  | 39 s   |
+| `cil`    | 349 s | 39 s   |
+| `allocs` | 86 s  | 39 s   |
+
+run.sh as a whole: 487 s, then 122 s.
+
 ## Known failures (fork master, GCC 13, `test` size)
 
 `base` builds and validates all eight.
