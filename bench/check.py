@@ -6,7 +6,8 @@ LABELS = ("base", "cil", "allocs")
 
 def load(path):
     recs = []
-    with open(path) as f:
+    # a broken byte must not hide the whole history: that line just fails to parse
+    with open(path, encoding="utf-8", errors="replace") as f:
         for n, line in enumerate(f, 1):
             if not line.strip():
                 continue
