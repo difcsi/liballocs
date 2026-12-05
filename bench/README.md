@@ -16,15 +16,31 @@ All builds, runs and results go to the output directory.
 | `test`  | test  | 1 (for development only) |
 
 With no benchmarks given it runs 500.perlbench_r, 502.gcc_r, 505.mcf_r,
-525.x264_r, 557.xz_r, 519.lbm_r, 538.imagick_r and 544.nab_r. The output
-directory is emptied first, so it must be new, empty, or one run.sh made
-(marked by `.bench-out`); anything else is refused. runcpu's reports end up in `<out-dir>/result/`
-(`CPU2017.*.csv`, `.txt`, and the log). Each run is pinned to core
-`$BENCH_CORE` (default 5).
+525.x264_r, 557.xz_r, 519.lbm_r, 538.imagick_r and 544.nab_r, built three
+ways (see Labels), one runcpu call per label. `$BENCH_LABELS` picks a subset,
+e.g. `BENCH_LABELS=base`. Each benchmark command is pinned to core
+`$BENCH_CORE` (default 5; any `taskset -c` list), checked before anything
+runs.
+
+The output directory is emptied first, so it must be new, empty, or one
+run.sh made (marked by `.bench-out`); anything else is refused. It ends up
+holding:
+
+- `result/CPU2017.NNN.{intrate,fprate}.<size>.{csv,txt}`: runcpu's reports,
+  one pair per label (NNN counts up in label order) and its logs
+- `status.txt`: `<benchmark> <label> <status>` per benchmark and label, from
+  the CSVs (`S` ok, `CE` build failed, `RE` run failed, `VE` wrong output)
+- `rss/rss.txt`: `<benchmark> <label> <maxrss_kb> <exit_status>`, one line
+  per benchmark command, in the order they ran
+- SPEC's binaries, sources and run directories (`benchspec/`, `spec/`,
+  `meta/`)
+
+So never archive or upload `<out-dir>` itself: only `result/*.csv`,
+`status.txt` and `rss/rss.txt` may leave the machine.
 
 In the CI container, with the SPEC tree mounted read-only:
 
-    sg docker -c 'docker run --rm --user 1003 \
+    sg docker -c 'docker run --rm --user 1003 -e HOME=/tmp \
         -v /usr/local/src/spec-cpu2017:/usr/local/src/spec-cpu2017:ro \
         -v $HOME/opt/liballocs-bench:$HOME/opt/liballocs-bench \
         -v $HOME/dev/liballocs/.claude/worktrees/bench-spec:/w -w /w \
@@ -32,17 +48,76 @@ In the CI container, with the SPEC tree mounted read-only:
         bench/spec/run.sh test $HOME/opt/liballocs-bench/trees/fork-master \
             $HOME/opt/liballocs-bench/scratch/t1 505.mcf_r'
 
-505.mcf_r at `test` size takes about 15 s end to end this way.
+505.mcf_r at `test` size takes about 15 s per label this way; all eight
+benchmarks, three labels, 27 to 37 minutes (most of it building `cil`
+and `allocs`).
 
 ## Labels
 
 `spec/liballocs.cfg` is one config; runcpu's `--label` picks the compiler:
 
 - `base`: plain gcc
-- `cil`: gcc through CIL, no liballocs (not yet defined)
-- `allocs`: allocscc, run with liballocs (not yet defined)
+- `cil`: gcc with the tree's CIL (`contrib/toolsub/cilpp`) as its
+  preprocessor, no passes
+- `allocs`: the tree's `allocscc`, run with `lib/liballocs_preload.so`
+  preloaded and `META_BASE=<out-dir>/meta` (where allocscc put the
+  metadata while building)
 
-`run.sh` runs `base` only for now.
+All three get the same flags: `-std=gnu99 -fgnu89-inline -m64`, the
+same OPTIMIZE (`-O2 -g -march=native -fno-unsafe-math-optimizations
+-fno-tree-loop-vectorize`) and the same portability flags (intrate:
+`-fno-strict-aliasing -Wl,-z,muldefs`; the latter spelt `-Wl,` because
+allocscc takes a bare `-z muldefs` apart). Only the driver differs (and
+whatever it adds itself), so `allocs/cil` is liballocs' cost and
+`cil/base` CIL's.
+
+`spec/submit.py` is runcpu's `submit` for every label: it pins itself to
+`$BENCH_CORE`, runs the command (preloading liballocs for `allocs`), then
+appends the command's peak RSS (`getrusage(RUSAGE_CHILDREN)`) and exit
+status to `rss/rss.txt`. Test it with `cd bench && python3 -m unittest
+test_submit -v`.
+
+Lines per benchmark per iteration in `rss.txt` = commands in the run dir's
+`speccmds.cmd`; at `test` size: perlbench 2, xz 12, the others 1.
+525.x264_r adds one more per label, from generating its input (ldecod),
+written while runcpu sets up the run dirs, before any timed run of that
+label. A failing command ends its benchmark's run, so a failed benchmark
+has fewer lines.
+
+## Known failures (fork master, GCC 13, `test` size)
+
+`base` builds and validates all eight.
+
+| benchmark       | cil | allocs |
+|-----------------|-----|--------|
+| 500.perlbench_r | ok  | run fails: fatal SIGILL in its first command (liballocs traps syscalls with SIGILL; cause not looked into) |
+| 502.gcc_r       | build fails: CIL takes a struct field named `thread_local` for the keyword and prints `__thread` | build fails: as for xz |
+| 505.mcf_r       | ok  | run fails: SIGSEGV in liballocs' realloc hook (`arena_for_userptr`) when a big chunk is realloc'd; looks like what fix-realloc-moved-arena fixes |
+| 525.x264_r      | ok  | build fails: as for xz |
+| 557.xz_r        | ok  | build fails: allocscc's CIL rejects glibc's `_Float32` declarations in `stdlib.h` ("float32 only supported on machines where it is an alias for float"); hits every file built with `_GNU_SOURCE` |
+| 519.lbm_r       | ok  | ok |
+| 538.imagick_r   | ok  | build fails: as for xz |
+| 544.nab_r       | ok  | build fails: the metadata tools (`allocsites`, `alloctypes`) abort on a libdwarfpp assertion (`iterator_base::offset_here`: `is_root_position()`) |
+
+## Relation to the 2015 numbers
+
+Kell, "Towards a dynamic object model within Unix processes" (Onward!
+2015), §4.4, measured the SPEC CPU2006 benchmarks written only in C and not
+using complex numbers (eleven: bzip2, gcc, gobmk, h264ref, hmmer, lbm, mcf,
+milc, perlbench, sjeng, sphinx3) at `test` size, median of three runs on a
+laptop (i7-2640M, Ubuntu 12.10). Columns: "normal" time, the time of an
+allocscc-built binary with liballocs loaded, and of the same binary without
+liballocs ("no-load"). All eleven built and validated; overheads were
+mostly under 10%, with gcc +88% and perlbench +23%. The optimisation level
+is not stated, nor whether "normal" went through CIL.
+
+Here: CPU2017 instead (perlbench, gcc, mcf, x264, xz,
+lbm, imagick, nab), the `allocs` label is the paper's liballocs column, and
+`base` is its "normal". `cil` is new: it separates CIL's own effect, which
+the paper folds into "normal" vs liballocs. There is no no-load label (an
+allocscc build without the preload still runs under allocsld; add one if
+that split is wanted). Times are runcpu's per-iteration times, and the
+iteration counts are 3 (`ci`) and 5 (`paper`), not 3 runs at `test` size.
 
 ## How it stays out of the SPEC tree
 

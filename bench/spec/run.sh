@@ -1,6 +1,9 @@
 #!/bin/bash
 # Run SPEC CPU2017 on a liballocs tree, writing only under <out-dir>.
 # usage: run.sh <ci|paper|test> <liballocs-tree> <out-dir> [benchmark...]
+# Builds and runs each benchmark three ways (labels base, cil, allocs; or
+# just those in $BENCH_LABELS), each run pinned to core $BENCH_CORE by
+# submit.py, which also appends its peak RSS to <out-dir>/rss/rss.txt.
 # Exits 0 if runcpu produced results, even if some benchmarks failed.
 
 set -e
@@ -18,6 +21,22 @@ case "$setting" in
     test)  size=test;  iterations=1 ;;
     *) usage ;;
 esac
+labels="${BENCH_LABELS:-base cil allocs}"
+core="${BENCH_CORE:-5}"
+for label in $labels; do
+    case "$label" in
+        base) ;;
+        cil|allocs)
+            for f in lib/liballocs_preload.so tools/lang/c/bin/allocscc \
+                    contrib/toolsub/cilpp/bin/cilpp-cflags; do
+                [ -e "$tree/$f" ] || \
+                    { echo "$0: $tree is not a built liballocs tree (no $f)" 1>&2; exit 2; }
+            done ;;
+        *) echo "$0: unknown label $label (base, cil or allocs)" 1>&2; exit 2 ;;
+    esac
+done
+taskset -c "$core" true 2>/dev/null || \
+    { echo "$0: can't pin to core '$core' (BENCH_CORE): not a usable cpu here" 1>&2; exit 2; }
 [ $# -gt 0 ] || set -- 500.perlbench_r 502.gcc_r 505.mcf_r 525.x264_r 557.xz_r \
     519.lbm_r 538.imagick_r 544.nab_r
 
@@ -48,17 +67,36 @@ for f in "$SPEC"/*; do
 done
 ln -s "$SPEC/config/flags" "$top/config/flags"
 
-export BENCH_TREE="$tree" BENCH_OUT="$out" BENCH_CORE="${BENCH_CORE:-5}"
+export BENCH_TREE="$tree" BENCH_OUT="$out" BENCH_CORE="$core" \
+    BENCH_SUBMIT="$here/submit.py"
 # what shrc sets up; shrc itself refuses a tree whose config/ we can't write
 export SPEC="$top" PATH="$top/bin:$PATH" SPECPERLLIB="$top/bin/lib:$top/bin"
 cd "$out"
 
-for label in base; do
-    before=$(ls "$out"/result/*.csv 2>/dev/null | wc -l)
+# status.txt: <benchmark> <label> <status>, one line per benchmark run, from
+# the CSV's full results table (S ok, CE build, RE run, VE validate failed;
+# the first failing iteration's status, else S)
+status () {
+    awk -F, -v label="$1" '
+        /^"Full Results Table"/ { t = 1; next }
+        /^"/ { t = 0 }
+        t && /^[0-9][0-9][0-9]\./ && $6 != "NR" {
+            if (!($1 in st)) order[n++] = $1
+            if (st[$1] == "" || st[$1] == "S") st[$1] = $6
+        }
+        END { for (i = 0; i < n; i++) print order[i], label, st[order[i]] }' "${@:2}"
+}
+
+for label in $labels; do
+    before=$(ls "$out"/result/*.csv 2>/dev/null || true)
+    # allocscc writes metadata under META_BASE as it builds; the runs read it
+    if [ "$label" = allocs ]; then export META_BASE="$out/meta"; else unset META_BASE; fi
     runcpu --config="$out/liballocs.cfg" --action=validate --noreportable \
         --output_format=csv,txt --tune=base --copies=1 \
         --size=$size --iterations=$iterations --label=$label "$@" \
         || echo "runcpu exited $? for label $label" 1>&2
-    [ "$(ls "$out"/result/*.csv 2>/dev/null | wc -l)" -gt "$before" ] || \
-        { echo "no results for label $label" 1>&2; exit 1; }
+    new=$(ls "$out"/result/*.csv 2>/dev/null | grep -vxF "$before" || true)
+    if [ -n "$new" ]; then status $label $new >> "$out/status.txt"
+    else echo "no results for label $label" 1>&2; failed=1; fi
 done
+exit ${failed:-0}
