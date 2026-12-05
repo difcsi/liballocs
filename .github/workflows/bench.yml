@@ -53,6 +53,7 @@ jobs:
       SETTING: ${{ inputs.setting || (github.event_name == 'push' && 'test') || 'ci' }}
       HISTORY: /bench/results/liballocs.jsonl
       BENCH_CACHE: /bench/cache     # run.sh's build cache (~/opt/liballocs-bench/cache on the host)
+      BENCH_CACHE_LABELS: base cil  # an allocs build is never reused here: its key changes every run
     steps:
       - name: Checkout bench scripts
         uses: actions/checkout@v4

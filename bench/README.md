@@ -142,9 +142,13 @@ build(s)`). Entries are only ever added, swapped or removed whole, holding
 `<dir>/.lock` (`flock`); a run that can't get the lock within a minute
 builds without the cache, with a warning.
 
-`BENCH_CACHE_KEEP` (default 3; a whole number from 1 to 9999, anything
-else warns and means 3) entries are kept per label, the most recently
-used. `rm -rf` of the cache directory is safe when no run is using it. At
+`BENCH_CACHE_LABELS` (default `base cil allocs`; unset or empty means
+all three) names the labels whose builds are cached; the others build as
+without the cache (`run.sh: <label>: not cached (not in
+BENCH_CACHE_LABELS)`). A word that is not a label stops run.sh before it
+does anything. `BENCH_CACHE_KEEP` (default 3; a whole number from 1 to
+9999, anything else warns and means 3) entries are kept per label, the
+most recently used. `rm -rf` of the cache directory is safe when no run is using it. At
 `test` size, 505.mcf_r, 519.lbm_r, 544.nab_r and 557.xz_r make entries of
 2 MB (`base`, `cil`) and 18 MB (`allocs`, 13 MB of it metadata); for all
 eight benchmarks expect about 70 MB, 80 MB and several hundred MB
@@ -194,11 +198,14 @@ in a submodule; if that fails too, the run is recorded as a failed build
 rather than failing the job.
 
 The job sets `BENCH_CACHE=/bench/cache` (`~/opt/liballocs-bench/cache` on the
-host; see "Reusing builds"), and the job log shows each label's
-`run.sh: <label>: ... reused ...` and `stored ...` lines. A typical week: the
-upstream commit is unchanged, so the run is skipped; or it changed, so the
-tree is rebuilt, `base` is reused, `cil` is reused unless toolsub or CIL
-changed, and `allocs` is built again (its key has the tree's `HEAD`).
+host; see "Reusing builds") and `BENCH_CACHE_LABELS="base cil"`, and the job
+log shows each label's `run.sh: <label>: ... reused ...` and `stored ...`
+lines. A typical week: the upstream commit is unchanged, so the run is
+skipped; or it changed, so the tree is rebuilt, `base` is reused, `cil` is
+reused unless toolsub or CIL changed, and `allocs` is built again. `allocs`
+is not cached in the job: its key has the tree's `HEAD` and the contents of
+the built tools, and a fresh build of the same commit does not give the same
+tools, so an entry stored by the job could never be reused, only evicted.
 
 `workflow_dispatch` takes any `repo`, `ref` and `setting` (`ci`, `paper` or
 `test`). Until the workflow is on master, a push to `bench-spec` also runs it,

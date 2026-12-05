@@ -1,9 +1,10 @@
 # Build cache for run.sh (sourced; functions only). With $BENCH_CACHE set,
 # each label's builds are kept in $BENCH_CACHE/<label>-<key>/ and restored
-# into a later run whose key is the same. The key is a hash of what the
-# label's binaries are built from (bc_material): sources, the built tools
-# that compile them, the compiler and the cpu; runcpu still checks its own
-# option and binary hashes, and rebuilds if they don't match.
+# into a later run whose key is the same; only the labels in
+# $BENCH_CACHE_LABELS (default all three, checked by run.sh). The key is a
+# hash of what the label's binaries are built from (bc_material): sources,
+# the built tools that compile them, the compiler and the cpu; runcpu still
+# checks its own option and binary hashes, and rebuilds if they don't match.
 # An entry: MANIFEST (the key material, dates, build status per benchmark),
 # exe/<benchmark>/ (the label's binaries), liballocs-<label>.cfg (the config
 # runcpu wrote its hashes into) and, for allocs, meta/ (META_BASE).
@@ -348,6 +349,10 @@ _bc_before () {     # label tree out cfg-source benchmark...
     local label="$1" tree="$2" out="$3" src="$4" key r n rc e
     bc_mat= bc_entry= bc_hit= bc_bad= bc_restored= bc_t0= bc_out="$out"
     [ -n "${BENCH_CACHE:-}" ] || return 0
+    case " $(echo ${BENCH_CACHE_LABELS:-base cil allocs}) " in
+        *" $label "*) ;;
+        *) echo "run.sh: $label: not cached (not in BENCH_CACHE_LABELS)"; return 0 ;;
+    esac
     shift 4
     e="$(cp "$src" "$out/liballocs-$label.cfg" 2>&1)" ||
         { bc_warn "$label: can't copy the config into $out: $(bc_ascii "$e"), building without the cache (check $out)"; return 0; }
