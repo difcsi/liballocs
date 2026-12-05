@@ -44,6 +44,10 @@ DROPPED = [
     "runcpu finished at whenever",
     "500.perlbench_r: copy 0 non-zero return code (exit code=1, signal=0) and more",
     "Contents of inp.err",
+    "  Building 500.perlbench_r base base: (build_base_base.0000) [2026-12-05 05:55:25] extra",
+    "  Setting up 505.mcf_r test base cil (1 copy): run_base_test_cil.0000 extra",
+    "runcpu finished at 2026-12-05 05:59:11; 227 total seconds elapsed extra",
+    "  Running 5000.perlbench_r test base base (1 copy) [2026-12-05 05:57:03]",
     "",
 ]
 
@@ -61,6 +65,10 @@ class LogFilterTest(unittest.TestCase):
 
     def test_mixed(self):
         self.assertEqual(run(DROPPED + KEPT + DROPPED), KEPT)
+
+    # grep without -a would print only "Binary file ... matches"
+    def test_binary_bytes(self):
+        self.assertEqual(run(KEPT + ["run.sh: a\0b", "\0", "run.sh: \x7f"] + KEPT), KEPT + KEPT)
 
 if __name__ == "__main__":
     unittest.main()
