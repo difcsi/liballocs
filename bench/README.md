@@ -177,6 +177,11 @@ run.sh as a whole: 487 s, then 122 s.
 | 538.imagick_r   | ok  | build fails: as for xz |
 | 544.nab_r       | ok  | build fails: the metadata tools (`allocsites`, `alloctypes`) abort on a libdwarfpp assertion (`iterator_base::offset_here`: `is_root_position()`) |
 
+Under `allocs`, metadata generation (`tools/frametypes`) for 502.gcc_r's
+147 MB binary (once it builds) ran for more than half an hour in one
+observation and was not waited for; it is not profiled. The build cache
+hides it on repeat runs.
+
 ## The weekly job
 
 `.github/workflows/bench.yml` runs every Sunday at 02:17 UTC on the self-hosted
@@ -184,7 +189,17 @@ runner, in the CI container with the SPEC tree mounted read-only. It measures
 the tip of Stephen's upstream master (`stephenrkell/liballocs`) at the `ci`
 setting: it builds the tree as ci.yml does, runs `spec/run.sh`, and appends
 one record to the history with `collect.py`. A tree that fails to build is
-recorded as such rather than failing the job.
+built once more (the same commands, incrementally: the job log says
+`build failed once, retrying`), since the tree has a known `make -j` race
+in a submodule; if that fails too, the run is recorded as a failed build
+rather than failing the job.
+
+The job sets `BENCH_CACHE=/bench/cache` (`~/opt/liballocs-bench/cache` on the
+host; see "Reusing builds"), and the job log shows each label's
+`run.sh: <label>: ... reused ...` and `stored ...` lines. A typical week: the
+upstream commit is unchanged, so the run is skipped; or it changed, so the
+tree is rebuilt, `base` is reused, `cil` is reused unless toolsub or CIL
+changed, and `allocs` is built again (its key has the tree's `HEAD`).
 
 `workflow_dispatch` takes any `repo`, `ref` and `setting` (`ci`, `paper` or
 `test`). Until the workflow is on master, a push to `bench-spec` also runs it,
