@@ -1,4 +1,4 @@
-import contextlib, io, json, os, subprocess, sys, tempfile, unittest
+import contextlib, io, json, os, shutil, subprocess, sys, tempfile, unittest
 
 import export
 
@@ -122,6 +122,21 @@ class ExportTest(unittest.TestCase):
         self.assertEqual([(p["date"], p["status"]) for p in pts],
                          [("2026-11-22T02:00:00Z", "ok"), ("2026-11-29T02:00:00Z", "ok")])
         self.assertEqual(data["updated"], "2026-11-29T02:00:00Z")
+
+    def test_undecodable_line_skipped(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        hist, out = os.path.join(d, "h.jsonl"), os.path.join(d, "o.json")
+        good = json.dumps(rec(benches={"b": bench()})).encode()
+        with open(hist, "wb") as f:
+            f.write(good + b"\n\xff{}\n" + good + b"\n")
+        for lc in ("C", "C.UTF-8"):
+            p = subprocess.run([sys.executable, export.__file__, hist, out], capture_output=True,
+                               text=True, env=dict(os.environ, LC_ALL=lc))
+            self.assertEqual((p.returncode, p.stderr),
+                             (0, "export.py: line 2: invalid JSON, skipped\n"), lc)
+            with open(out) as f:
+                self.assertEqual(len(self.get(json.load(f), "b", "cil/base")["points"]), 2)
 
     def test_build_failed_with_benchmarks(self):
         data, _ = self.run_export([rec(build="failed", benches={"b": bench()})])

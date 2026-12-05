@@ -189,5 +189,18 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("505.mcf_r: newly broken", s)
 
+    def test_undecodable_line_skipped(self):
+        dd = tempfile.TemporaryDirectory(); self.addCleanup(dd.cleanup)
+        h = os.path.join(dd.name, "h.jsonl")
+        with open(h, "wb") as f:
+            for l in [rec(n=i) for i in range(5)] + [b"\xff{}", rec(1.30, n=6)]:
+                f.write((l if isinstance(l, bytes) else json.dumps(l).encode()) + b"\n")
+        for lc in ("C", "C.UTF-8"):
+            p = subprocess.run([sys.executable, CHECK, h, "--alert"], capture_output=True,
+                               text=True, env=dict(os.environ, LC_ALL=lc))
+            self.assertEqual(p.returncode, 1, lc)
+            self.assertIn("time regression 1.30x", p.stdout)
+            self.assertRegex(p.stderr, r"^check\.py: line 6 skipped \([^\n]*\)\n$")
+
 if __name__ == "__main__":
     unittest.main()

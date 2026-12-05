@@ -19,7 +19,7 @@ def warn(msg):
 
 def read_records(path):
     try:
-        f = open(path)
+        f = open(path, encoding="utf-8", errors="replace")    # a bad byte: a bad line
     except FileNotFoundError:
         warn("no history file %s; exporting empty history" % path)
         return []
