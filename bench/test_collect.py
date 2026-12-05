@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -127,13 +126,18 @@ class TestCollect(unittest.TestCase):
         self.assertEqual(last, json.loads(p.stdout))
         self.assertEqual(last["benchmarks"]["505.mcf_r"]["base"]["time_s"], 41.2)
 
-    def test_rss_not_divisible_warns(self):
-        r, err = record(os.path.join(data, "notdiv"))
-        # five lines for three iterations: overall max for every iteration
-        self.assertEqual(r["benchmarks"]["505.mcf_r"]["base"]["rss_kb"], 700000)
-        self.assertRegex(err, r"505\.mcf_r base: 5 rss lines .*3 iterations")
-        self.assertEqual(len(err.strip().split("\n")), 1)
+    def test_rss_setup_lines_ignored(self):
+        r, err = record(os.path.join(data, "setup"))
+        # four lines for three iterations: the first is a setup command
+        self.assertEqual(r["benchmarks"]["505.mcf_r"]["base"]["rss_kb"], 612200)
+        self.assertEqual(err, "note: 505.mcf_r base: ignoring 1 setup rss line(s)\n")
 
+    def test_rss_fewer_lines_than_iterations_warns(self):
+        r, err = record(os.path.join(data, "fewer"))
+        # two lines for three iterations: overall max for every iteration
+        self.assertEqual(r["benchmarks"]["505.mcf_r"]["base"]["rss_kb"], 700000)
+        self.assertRegex(err, r"^collect\.py: 505\.mcf_r base: 2 rss lines for 3 iterations")
+        self.assertEqual(len(err.strip().split("\n")), 1)
 
 if __name__ == "__main__":
     unittest.main()
