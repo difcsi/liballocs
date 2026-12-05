@@ -145,7 +145,11 @@ jobs:
         run: |
           rc=0; mkdir -p /bench/scratch
           (umask 077; : > /bench/scratch/run.log) && chmod 600 /bench/scratch/run.log
-          bench/spec/run.sh "$SETTING" "$PWD/tree" /bench/scratch/run > /bench/scratch/run.log 2>&1 || rc=$?
+          # runcpu dumps failed commands' environment into run.log, which stays on /bench: keep the runner's
+          # tokens and service URLs out (run steps normally get none of them; unsetting an absent one is a no-op)
+          env -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_RESULTS_URL \
+              -u ACTIONS_CACHE_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+              bench/spec/run.sh "$SETTING" "$PWD/tree" /bench/scratch/run > /bench/scratch/run.log 2>&1 || rc=$?
           bench/spec/logfilter.sh < /bench/scratch/run.log || true
           echo "run.sh exited $rc"
           exit $rc
