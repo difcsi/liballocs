@@ -14,16 +14,24 @@ def rec(commit=A, harness="h1", repo="stephenrkell/liballocs", ref="master",
     return r
 
 class T(unittest.TestCase):
-    def run_unchanged(self, lines, commit=A, harness="h1", setting="ci", hist=True):
+    def run_unchanged(self, lines, commit=A, harness="h1", setting="ci", hist=True,
+                      scheduled=False, env=None):
         dd = tempfile.TemporaryDirectory(); self.addCleanup(dd.cleanup)
         h = os.path.join(dd.name, "h.jsonl")
         if hist:
-            with open(h, "w") as f:
+            with open(h, "wb") as f:
                 for l in lines:
-                    f.write((l if isinstance(l, str) else json.dumps(l)) + "\n")
+                    l = l if isinstance(l, (str, bytes)) else json.dumps(l)
+                    f.write((l if isinstance(l, bytes) else l.encode()) + b"\n")
         p = subprocess.run([sys.executable, UNCHANGED, h, "--repo", "stephenrkell/liballocs",
                             "--ref", "master", "--commit", commit, "--setting", setting,
-                            "--harness", harness], capture_output=True, text=True)
+                            "--harness", harness] + ["--scheduled"] * scheduled,
+                           capture_output=True, text=True, env=env)
+        return p.returncode, p.stdout, p.stderr
+
+    def validate(self, repo, ref):
+        p = subprocess.run([sys.executable, UNCHANGED, "--validate", "--repo=" + repo,
+                            "--ref=" + ref], capture_output=True, text=True)
         return p.returncode, p.stdout, p.stderr
 
     def resolve(self, ref, out):
@@ -63,9 +71,24 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(out, "changed: no earlier run of stephenrkell/liballocs master at ci\n")
 
-    def test_failed_build_record_counts(self):
-        rc, _, _ = self.run_unchanged([rec(build="failed")])
-        self.assertEqual(rc, 0)
+    def test_failed_build_record_does_not_count(self):
+        rc, out, _ = self.run_unchanged([rec(build="failed")])
+        self.assertEqual((rc, out), (1, "changed: the last run of this commit did not build\n"))
+
+    def test_older_built_record_counts_despite_newer_failed(self):
+        rc, out, _ = self.run_unchanged([rec(n=0), rec(build="failed", n=1)])
+        self.assertEqual((rc, out), (0, "unchanged since 2026-12-01T02:00:00Z (aaaaaaa)\n"))
+
+    def test_scheduled_needs_scheduled_record(self):
+        rc, out, _ = self.run_unchanged([rec(scheduled=False)], scheduled=True)
+        self.assertEqual((rc, out), (1, "changed: only an unscheduled run of this commit exists\n"))
+        rc, out, _ = self.run_unchanged([rec(scheduled=True, n=0), rec(scheduled=False, n=1)],
+                                        scheduled=True)
+        self.assertEqual((rc, out), (0, "unchanged since 2026-12-01T02:00:00Z (aaaaaaa)\n"))
+
+    def test_unscheduled_run_reports_newest_record(self):
+        rc, out, _ = self.run_unchanged([rec(scheduled=True, n=0), rec(scheduled=False, n=1)])
+        self.assertEqual((rc, out), (0, "unchanged since 2026-12-02T02:00:00Z (aaaaaaa)\n"))
 
     def test_unscheduled_record_counts(self):
         rc, _, _ = self.run_unchanged([rec(scheduled=False)])
@@ -84,6 +107,39 @@ class T(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertRegex(lines[0], r"^unchanged\.py: line 1 skipped \(")
         self.assertRegex(lines[1], r"^unchanged\.py: line 2 skipped \(")
+
+    def test_undecodable_line_skipped(self):
+        env = dict(os.environ, LC_ALL="C")
+        rc, out, err = self.run_unchanged([b"\xff{}", rec(n=1)], env=env)
+        self.assertEqual((rc, out), (0, "unchanged since 2026-12-02T02:00:00Z (aaaaaaa)\n"))
+        self.assertRegex(err, r"^unchanged\.py: line 1 skipped \([^\n]*\)\n$")
+
+    def test_history_is_a_directory(self):
+        dd = tempfile.TemporaryDirectory(); self.addCleanup(dd.cleanup)
+        p = subprocess.run([sys.executable, UNCHANGED, dd.name, "--repo", "r/r", "--ref", "m",
+                            "--commit", A, "--setting", "ci", "--harness", ""],
+                           capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        self.assertRegex(p.stderr, r"^unchanged\.py: error: IsADirectoryError: [^\n]*\n$")
+
+    def test_validate_ok(self):
+        for repo, ref in [("stephenrkell/liballocs", "master"), ("a.b/c_d-e", "refs/tags/v1.0"),
+                          ("x/y", A)]:
+            self.assertEqual(self.validate(repo, ref), (0, "", ""), (repo, ref))
+
+    def test_validate_bad_repo(self):
+        for repo in ["a/b\n--evil x", "a/b\t", "", "a/b/c/d", "a", "a/b/", "a/b c", "a/b\n"]:
+            rc, out, err = self.validate(repo, "master")
+            # never echoes the value
+            self.assertEqual((rc, out, err),
+                             (2, "", "unchanged.py: error: repo is not owner/name\n"), repr(repo))
+
+    def test_validate_bad_ref(self):
+        for ref in ["-x", "", "master\n::error::x", "a\tb", "a b", "a\x7fb", "x\x01"]:
+            rc, out, err = self.validate("a/b", ref)
+            self.assertEqual((rc, out), (2, ""), repr(ref))
+            self.assertEqual(err, "unchanged.py: error: ref is empty, starts with -, or holds "
+                             "whitespace or control characters\n")
 
     def test_usage_error(self):
         p = subprocess.run([sys.executable, UNCHANGED, "h.jsonl", "--repo", "r"],
