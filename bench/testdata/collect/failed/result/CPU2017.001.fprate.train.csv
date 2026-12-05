@@ -1,0 +1,16 @@
+valid,0
+
+"SPEC CPU2017 Floating Point Rate Result"
+
+"Full Results Table"
+
+Benchmark,"Base # Copies","Est. Base Run Time","Est. Base Rate","Base Selected","Base Status","Peak # Copies","Est. Peak Run Time","Est. Peak Rate","Peak Selected","Peak Status",Description
+538.imagick_r,1,50.0,--,0,S,,,,,,"train iteration #1"
+538.imagick_r,1,50.1,--,1,S,,,,,,"train iteration #2"
+538.imagick_r,1,50.2,--,0,S,,,,,,"train iteration #3"
+544.nab_r,1,51.4,--,1,S,,,,,,"train iteration #1"
+544.nab_r,1,50.9,--,0,S,,,,,,"train iteration #2"
+544.nab_r,1,57.5,--,0,S,,,,,,"train iteration #3"
+
+"Run number:",001
+"runcpu command:","runcpu --config=liballocs.cfg --action=validate --noreportable --output_format=csv,txt --tune=base --copies=1 --size=train --iterations=3 --label=base 502.gcc_r 505.mcf_r 538.imagick_r 544.nab_r 557.xz_r"
