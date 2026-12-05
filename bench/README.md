@@ -135,18 +135,31 @@ holds SPEC binaries; it is removed after every run and never uploaded.
 A run is skipped when nothing it would measure has changed. Before cloning or
 building anything, the job resolves `ref` to a commit (`git ls-remote`; a branch
 before a tag of that name, a full SHA as itself) and asks `unchanged.py` whether
-the history already holds a record with the same `repo`, `ref`, `commit`,
-`setting` and `harness`, scheduled or not and whatever its results (a failed build
-counts: the same code would fail the same way). If so, every later step is
-skipped, the job summary says `Skipped: unchanged since <date> (<commit>)` and
-the job is green; otherwise the summary says why it ran (`changed: ...`) and the
-tree is checked out at exactly the resolved commit. `harness` is
-`<git tree id of bench/spec>+<CI image build stamp>`: a change under `spec/`
-(config, `run.sh`, `submit.c`, the log filter) or a rebuilt image makes the next
-run happen on the same commit; changes to this README, `collect.py`, `check.py`,
-`export.py` or the workflow do not. To run anyway, dispatch with `force` set.
-Calibration and paper runs are done by hand with `run.sh` (below) and are not
-affected.
+the history already holds a record that counts: same `repo`, `ref`, `commit`,
+`setting` and `harness`, and a tree that built (a failed build is always retried:
+a genuine one fails again within minutes, and one caused by the machine must not
+stick). For a scheduled run only scheduled records count, so the weekly series
+(and the baseline, which is made of scheduled runs) has every commit the weekly
+job sees, even one dispatched by hand first; for a dispatch or push run any
+record counts. If one does, every later step except the clean-up is skipped, the
+job summary says `Skipped: unchanged since <date> (<commit>)` (the newest record
+that counts) and the job is green. Otherwise the summary says why it ran
+(`changed: ...`: no history, no earlier run of that repo/ref/setting, a new
+commit, a changed harness, only an unscheduled run of this commit, or the last
+run of this commit did not build) and the tree is checked out at exactly the
+resolved commit. To run anyway, dispatch with `force` set; the summary then
+says `Forced: unchanged since ...`. A cancelled or timed-out run records nothing,
+so it does not count either; the clean-up (removing the output directory)
+runs after every run, skipped, cancelled or failed.
+
+`harness` is `<git tree id of bench/spec>+<CI image build stamp>`: a change
+under `spec/` (config, `run.sh`, `submit.c`, the log filter) or a rebuilt image
+makes the next run happen on the same commit; changes to this README,
+`collect.py`, `check.py`, `export.py` or the workflow do not. It does not cover
+the workflow's own build commands, `BENCH_CORE` or the SPEC install either:
+dispatch with `force` after changing those. Every dispatched run is subject to
+skipping, `setting: paper` included; only runs of `run.sh` by hand (calibration,
+the paper measurement below) are not.
 
 `check.py` decides whether the job is red and writes its table to the job
 summary. Alerting (`--alert`) is off until the thresholds are calibrated, so
