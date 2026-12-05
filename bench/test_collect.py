@@ -67,6 +67,13 @@ class TestCollect(unittest.TestCase):
         r, _ = record(os.path.join(data, "ok"), "--dispatch")
         self.assertIs(r["scheduled"], False)
 
+    def test_harness_recorded(self):
+        r, _ = record(os.path.join(data, "ok"), "--harness", "abc+def")
+        self.assertEqual(r["harness"], "abc+def")
+        self.assertEqual(list(r).index("harness"), list(r).index("core") + 1)
+        r, _ = record(os.path.join(data, "ok"))
+        self.assertEqual(r["harness"], "")
+
     def test_multi_command_rss_max(self):
         r, _ = record(os.path.join(data, "ok"))
         gcc = r["benchmarks"]["502.gcc_r"]

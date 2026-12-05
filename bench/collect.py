@@ -2,7 +2,7 @@
 """Turn one run.sh output directory into a run record (one JSON line).
 
 usage: collect.py --out-dir D --repo R --ref F --commit SHA --setting S
-                  --core N [--dispatch] [--tree-build-failed] [--append HISTORY]
+                  --core N [--harness H] [--dispatch] [--tree-build-failed] [--append HISTORY]
 
 Reads runcpu's <out-dir>/result/*.csv (any number per label; the label is
 taken from the runcpu command each CSV records) and <out-dir>/rss/rss.txt
@@ -227,6 +227,7 @@ def main():
     p.add_argument("--commit", required=True)
     p.add_argument("--setting", required=True)
     p.add_argument("--core", required=True, type=int)
+    p.add_argument("--harness", default="")
     p.add_argument("--dispatch", action="store_true")
     p.add_argument("--tree-build-failed", action="store_true")
     p.add_argument("--append", metavar="HISTORY")
@@ -245,6 +246,7 @@ def main():
         "scheduled": not a.dispatch,
         "setting": a.setting,
         "core": a.core,
+        "harness": a.harness,
         "loadavg": loadavg,
         "liballocs_build": "failed" if a.tree_build_failed else "ok",
         "benchmarks": collect(a.out_dir, a.tree_build_failed),

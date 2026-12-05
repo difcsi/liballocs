@@ -17,6 +17,10 @@ on:
         type: choice
         options: [ ci, paper, test ]
         default: ci
+      force:
+        description: run even if this commit was measured with this harness already
+        type: boolean
+        default: false
   push:
     branches: [ bench-spec ]   # temporary, until this workflow is on master
 
@@ -31,7 +35,8 @@ concurrency:
 # SPEC CPU2017 on a liballocs tree, on the self-hosted runner on er-colo-inf01 (see ci.yml). Weekly runs
 # measure the upstream master tip; dispatch and push runs are recorded but never used as the baseline.
 # Results accumulate in /bench/results; /bench/scratch/run holds SPEC binaries, so it is never uploaded
-# and always removed.
+# and always removed. A run whose repo, ref, commit, setting and harness (bench/spec + CI image) are
+# already in the history is skipped, unless dispatched with force.
 jobs:
   bench:
     runs-on: [self-hosted, liballocs]
@@ -53,11 +58,45 @@ jobs:
         with:
           persist-credentials: false
       
+      # resolve the measured commit before cloning anything; skip=false is what lets every later step run,
+      # so a failure here (bad repo/ref, unknown ref) runs nothing and the job is red
+      - name: Decide whether to run
+        id: decide
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          printf '%s\n' "$REPO" | grep -Eqx '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+' ||
+              { echo "::error::repo '$REPO' is not owner/name"; exit 1; }
+          case "$REF" in ''|-*) echo "::error::ref '$REF' is empty or starts with -"; exit 1;; esac
+          refs=
+          if ! printf '%s\n' "$REF" | grep -Eqx '[0-9a-fA-F]{40}'; then
+              refs=$(git ls-remote "https://github.com/$REPO" "$REF") ||
+                  { echo "::error::cannot list the refs of $REPO"; exit 1; }
+          fi
+          sha=$(printf '%s\n' "$refs" | python3 bench/unchanged.py --resolve "$REF") ||
+              { echo "::error::$REPO has no branch or tag '$REF'"; exit 1; }
+          git config --global --add safe.directory '*'
+          harness="$(git rev-parse HEAD:bench/spec)+${CI_IMAGE_BUILT:-unknown}"
+          rc=0; line=$(python3 bench/unchanged.py "$HISTORY" --repo "$REPO" --ref "$REF" --commit "$sha" \
+              --setting "$SETTING" --harness "$harness") || rc=$?
+          [ "$rc" -le 1 ] || exit "$rc"
+          echo "$REPO $REF = $sha, harness $harness: $line"
+          skip=false
+          if [ "$rc" = 0 ] && [ "$FORCE" != true ]; then
+              skip=true; echo "Skipped: $line" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" = 0 ]; then
+              echo "Forced: $line" >> "$GITHUB_STEP_SUMMARY"
+          else
+              echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          { echo "sha=$sha"; echo "harness=$harness"; echo "skip=$skip"; } >> "$GITHUB_OUTPUT"
+      
       - name: Checkout measured tree with submodules
+        if: steps.decide.outputs.skip == 'false'
         uses: actions/checkout@v4
         with:
           repository: ${{ env.REPO }}
-          ref: ${{ env.REF }}
+          ref: ${{ steps.decide.outputs.sha }}
           path: tree
           submodules: recursive
           persist-credentials: false
@@ -65,6 +104,7 @@ jobs:
       # the runner keeps its checkout between runs, so start from clean submodules too;
       # uid 1003 doesn't own the checkout, so git needs telling it is safe
       - name: Clean submodules
+        if: steps.decide.outputs.skip == 'false'
         working-directory: tree
         run: |
           git config --global --add safe.directory '*'
@@ -73,6 +113,7 @@ jobs:
       # a failed build is recorded as such, not fatal
       - name: Build tree
         id: build
+        if: steps.decide.outputs.skip == 'false'
         continue-on-error: true
         working-directory: tree
         run: |
@@ -97,34 +138,37 @@ jobs:
           exit $rc
       
       - name: Collect results
-        if: always()
+        if: always() && steps.decide.outputs.skip == 'false'
         env:
           SCHEDULED: ${{ github.event_name == 'schedule' }}
           BUILT: ${{ steps.build.outcome == 'success' }}
+          SHA: ${{ steps.decide.outputs.sha }}
+          HARNESS: ${{ steps.decide.outputs.harness }}
         # no record without a measured commit (the tree checkout failed: an infrastructure error)
         run: |
           commit=$(git -C tree rev-parse HEAD)
+          [ "$commit" = "$SHA" ] || { echo "::error::tree is at $commit, not the resolved $SHA"; exit 1; }
           set --
           [ "$SCHEDULED" = true ] || set -- "$@" --dispatch
           [ "$BUILT" = true ] || set -- "$@" --tree-build-failed
           mkdir -p "$(dirname "$HISTORY")"
           python3 bench/collect.py --out-dir /bench/scratch/run --repo "$REPO" --ref "$REF" \
-              --commit "$commit" --setting "$SETTING" --core "$BENCH_CORE" \
+              --commit "$SHA" --setting "$SETTING" --core "$BENCH_CORE" --harness "$HARNESS" \
               "$@" --append "$HISTORY"
       
       # this step's status is the job's; --alert stays off until the thresholds are calibrated (later task)
       - name: Check results
-        if: always()
+        if: always() && steps.decide.outputs.skip == 'false'
         run: python3 bench/check.py "$HISTORY" --summary "$GITHUB_STEP_SUMMARY"
       
       - name: Export for dashboard
-        if: always()
+        if: always() && steps.decide.outputs.skip == 'false'
         run: mkdir -p /bench/dash && python3 bench/export.py "$HISTORY" /bench/dash/liballocs.json
       
       # a host-side runner hook publishes /bench/dash after the job ends; this job has no credentials.
       # publish.status is what that hook wrote after the previous run
       - name: Request publishing
-        if: always()
+        if: always() && steps.decide.outputs.skip == 'false'
         run: |
           if [ -f /bench/dash/publish.status ] && [ ! -L /bench/dash/publish.status ]; then
               echo "last publish (previous run): $(head -n 1 /bench/dash/publish.status)" >> "$GITHUB_STEP_SUMMARY"
@@ -132,5 +176,5 @@ jobs:
           touch /bench/dash/publish.request
       
       - name: Clean up
-        if: always()
+        if: always() && steps.decide.outputs.skip == 'false'
         run: rm -rf /bench/scratch/run
