@@ -1,10 +1,20 @@
-# Tests for spec/submit.py. Run: cd bench && python3 -m unittest test_submit -v
+# Tests for spec/submit.c. Run: cd bench && python3 -m unittest test_submit -v
 
 import os, subprocess, sys, tempfile, unittest
 
-SUBMIT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "spec", "submit.py")
+SRC = os.path.join(os.path.dirname(os.path.realpath(__file__)), "spec", "submit.c")
 
 class SubmitTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bin = tempfile.TemporaryDirectory()
+        cls.submit_exe = os.path.join(cls.bin.name, "submit")
+        subprocess.run(["cc", "-O2", "-o", cls.submit_exe, SRC], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bin.cleanup()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.out = os.path.join(self.tmp.name, "out")
@@ -21,12 +31,12 @@ class SubmitTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def submit(self, label, *cmd):
+    def submit(self, label, *cmd, unset=()):
         env = dict(os.environ, BENCH_CORE="0", BENCH_TREE=self.tree, BENCH_OUT=self.out)
-        env.pop("LD_PRELOAD", None)
-        env.pop("META_BASE", None)
+        for k in ("LD_PRELOAD", "META_BASE") + tuple(unset):
+            env.pop(k, None)
         # keep the child's stderr (ld.so's complaint) out of our output
-        return subprocess.run([sys.executable, SUBMIT, label] + list(cmd), cwd=self.cwd,
+        return subprocess.run([self.submit_exe, label] + list(cmd), cwd=self.cwd,
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def rss_lines(self):
@@ -56,6 +66,22 @@ class SubmitTest(unittest.TestCase):
         p = self.submit("base", "./no-such-command")
         self.assertEqual(p.returncode, 127)
         self.assertEqual(self.rss_lines()[0].split(" ")[3], "127")
+
+    def test_small_command_rss_is_small(self):
+        # a forked python would put its own RSS (~10 MB) under every reading
+        self.submit("base", "/bin/true")
+        self.assertLess(int(self.rss_lines()[0].split(" ")[2]), 5000)
+
+    def test_killed_by_signal(self):
+        p = self.submit("base", "sh", "-c", "kill -KILL $$")
+        self.assertEqual(p.returncode, 137)
+        self.assertEqual(self.rss_lines()[0].split(" ")[3], "137")
+
+    def test_unset_env_is_an_error(self):
+        p = self.submit("base", "sh", "-c", "touch ran", unset=("BENCH_OUT",))
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(len(p.stderr.decode().splitlines()), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, "ran")))
 
     def test_pins(self):
         p = self.submit("base", "sh", "-c", "taskset -pc $$ | sed 's/.*: //' > env.txt")
