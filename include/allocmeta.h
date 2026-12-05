@@ -459,7 +459,8 @@ extern struct allocator __alaska_heap_allocator; /* Alaska handle-based backing 
  * -DALASKA_LIBALLOCS_INSERT_RESERVE=sizeof(struct insert)), so its objects host a
  * trailing insert exactly like default-malloc chunks. See src/allocators/alaska.c. */
 #define ALLOCATOR_HANDLE_LIFETIME_INSERT(a) \
-	((a) == &__default_lib_malloc_allocator || (a) == &__alaska_heap_allocator)
+	((a) == &__default_lib_malloc_allocator || \
+	 ((a) == &__alaska_heap_allocator && __alaska_allocator_hosts_insert()))
 
 size_t __alloca_usable_size(void *ptr);
 
@@ -480,6 +481,8 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr);
 _Bool __alaska_is_runtime_caller(const void *caller);
 void __alaska_allocator_record_object(void *base, const void *site, unsigned long size);
 void __alaska_allocator_forget_object(void *base);
+/* Does Alaska reserve room for our insert at the end of its objects? */
+_Bool __alaska_allocator_hosts_insert(void);
 /* Called by Alaska's halloc/hfree (weakly) with an object's backing base (and,
  * on alloc, the caller-requested size), so we can bind/unbind the pending
  * __current_allocsite and the exact size to that object. */
