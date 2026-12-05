@@ -623,7 +623,7 @@ int __liballocs_alaska_manual_pinned(void *base)
  * hfree is their only deallocator.
  * 
  */
-void hfree(void *ptr)
+static void alaska_hijacked_hfree(void *ptr)
 {
 	if (!ptr) return;
 	alaska_resolve_syms();
@@ -641,4 +641,7 @@ void hfree(void *ptr)
 	}
 	
 }
+/* Alaska's free is hfree, or alaska_hfree in the newer runtime: take both. */
+void hfree(void *ptr) { alaska_hijacked_hfree(ptr); }
+void alaska_hfree(void *ptr) { alaska_hijacked_hfree(ptr); }
 #endif
