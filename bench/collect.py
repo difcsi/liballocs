@@ -30,7 +30,7 @@ BENCH_RE = re.compile(r"^\d{3}\.\w+$")
 
 
 def warn(msg):
-    print("collect.py: " + msg, file=sys.stderr)
+    print("collect.py: warning: " + msg, file=sys.stderr)
 
 
 def option(args, name):
@@ -44,10 +44,11 @@ def option(args, name):
 
 def parse_csv(path):
     """-> (label, requested benchmarks, iterations or None, run number or None,
-    {benchmark: [(status, time_s)]})"""
+    {benchmark: [(status, time_s)]}, number of runs runcpu dropped)"""
     with open(path, newline="", errors="replace") as f:
         rows = list(csv.reader(f))
     label, requested, iterations, run, results = None, [], None, None, {}
+    dropped = 0
     for row in rows:
         if len(row) >= 2 and row[0] == "runcpu command:":
             args = shlex.split(row[1])
@@ -57,7 +58,7 @@ def parse_csv(path):
             requested = [a for a in args if BENCH_RE.match(a)]
         elif len(row) >= 2 and row[0] == "Run number:":
             run = row[1].strip()
-    ret = lambda: (label, requested, iterations, run, results)
+    ret = lambda: (label, requested, iterations, run, results, dropped)
     try:
         start = rows.index(["Full Results Table"])
     except ValueError:
@@ -84,6 +85,7 @@ def parse_csv(path):
         row = row + [""] * (len(head) - len(row))
         bench, status = row[bcol], row[scol].strip()
         if status in ("", "NR"):    # not run, or a run runcpu dropped
+            dropped += status == ""
             continue
         try:
             t = float(row[tcol])
@@ -171,9 +173,10 @@ def collect(out_dir, tree_build_failed):
     errors = {l: {} for l in LABELS}
     iterations = {l: None for l in LABELS}
     requested = set()
-    logs = set()
-    for path in sorted(glob.glob(os.path.join(out_dir, "result", "*.csv"))):
-        label, req, n, run, results = parse_csv(path)
+    logs, missing = set(), set()
+    found = sorted(glob.glob(os.path.join(out_dir, "result", "*.csv")))
+    for path in found:
+        label, req, n, run, results, dropped = parse_csv(path)
         if label not in LABELS:
             warn("%s: label %r is not one of %s; ignoring it"
                  % (path, label, ", ".join(LABELS)))
@@ -190,6 +193,15 @@ def collect(out_dir, tree_build_failed):
             logs.add(log)
             for bench, codes in parse_log(log).items():
                 errors[label].setdefault(bench, []).extend(codes)
+        if dropped and (not run or not os.path.exists(log)) and log not in missing:
+            missing.add(log)
+            warn("%s: %d failed run(s) but no log %s: recording them as "
+                 "run-failed, not telling a miscompare (VE) from a crash (keep "
+                 "runcpu's logs in result/)" % (path, dropped, log))
+    if not found and not tree_build_failed:
+        warn("no runcpu CSVs under %s: recording every benchmark as "
+             "run-failed (did run.sh run? pass --tree-build-failed if the "
+             "tree did not build)" % os.path.join(out_dir, "result"))
     benches = sorted(requested) or list(DEFAULT_BENCHMARKS)
     rss = parse_rss(os.path.join(out_dir, "rss", "rss.txt"))
     out = {}
