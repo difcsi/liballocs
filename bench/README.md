@@ -124,8 +124,29 @@ on fork master at the `test` size. Dispatch and push runs are recorded but
 marked as such, and never used as the baseline.
 
 The history is `~/opt/liballocs-bench/results/liballocs.jsonl` (`/bench/results`
-in the container). The run's output directory, `~/opt/liballocs-bench/scratch/run`,
+in the container), one JSON record per run: `schema` (1), `project`, `date`,
+`repo`, `ref`, `commit` (full SHA of the measured tree), `scheduled` (false for
+dispatch and push runs), `setting`, `core`, `harness` (below; records from before
+it existed have none, read as `""`), `loadavg`, `liballocs_build` (`ok` or
+`failed`) and `benchmarks` (`{benchmark: {label: {status, time_s, rss_kb}}}`).
+The run's output directory, `~/opt/liballocs-bench/scratch/run`,
 holds SPEC binaries; it is removed after every run and never uploaded.
+
+A run is skipped when nothing it would measure has changed. Before cloning or
+building anything, the job resolves `ref` to a commit (`git ls-remote`; a branch
+before a tag of that name, a full SHA as itself) and asks `unchanged.py` whether
+the history already holds a record with the same `repo`, `ref`, `commit`,
+`setting` and `harness`, scheduled or not and whatever its results (a failed build
+counts: the same code would fail the same way). If so, every later step is
+skipped, the job summary says `Skipped: unchanged since <date> (<commit>)` and
+the job is green; otherwise the summary says why it ran (`changed: ...`) and the
+tree is checked out at exactly the resolved commit. `harness` is
+`<git tree id of bench/spec>+<CI image build stamp>`: a change under `spec/`
+(config, `run.sh`, `submit.c`, the log filter) or a rebuilt image makes the next
+run happen on the same commit; changes to this README, `collect.py`, `check.py`,
+`export.py` or the workflow do not. To run anyway, dispatch with `force` set.
+Calibration and paper runs are done by hand with `run.sh` (below) and are not
+affected.
 
 `check.py` decides whether the job is red and writes its table to the job
 summary. Alerting (`--alert`) is off until the thresholds are calibrated, so
