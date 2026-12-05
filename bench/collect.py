@@ -253,10 +253,14 @@ def main():
     }
     line = json.dumps(rec) + "\n"
     if a.append:
-        # one write to an O_APPEND file: the line lands whole or not at all
+        # one write to an O_APPEND file: the line lands whole or not at all;
+        # after an unterminated line (a killed writer) it starts a new one
         data = line.encode()
-        fd = os.open(a.append, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        fd = os.open(a.append, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
         try:
+            size = os.fstat(fd).st_size
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                data = b"\n" + data
             if os.write(fd, data) != len(data):
                 sys.exit("collect.py: short write to " + a.append)
         finally:
