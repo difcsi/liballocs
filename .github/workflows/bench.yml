@@ -82,12 +82,19 @@ jobs:
           ./configure
           make -j $(nproc)
       
-      # a crashed harness still reaches collect
+      # a crashed harness still reaches collect. runcpu's console dumps failed commands' output and
+      # environment, so it stays in /bench/scratch/run.log; the log shows only progress and run.sh's own lines
       - name: Run benchmarks
         id: run
         if: steps.build.outcome == 'success'
         continue-on-error: true
-        run: bench/spec/run.sh "$SETTING" "$PWD/tree" /bench/scratch/run
+        run: |
+          rc=0; mkdir -p /bench/scratch
+          bench/spec/run.sh "$SETTING" "$PWD/tree" /bench/scratch/run > /bench/scratch/run.log 2>&1 || rc=$?
+          grep -E '^  (Building|Setting up|Running) [0-9]+\.[a-z0-9_]+ |^(Build (successes|errors) for|\*\*\* Error building|Success:|Error:|runcpu finished at) |^[0-9]+\.[a-z0-9_]+: copy [0-9]+ non-zero return code|run\.sh: |^runcpu exited |^no results for label ' \
+              /bench/scratch/run.log || true
+          echo "run.sh exited $rc"
+          exit $rc
       
       - name: Collect results
         if: always()
