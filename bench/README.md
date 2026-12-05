@@ -99,16 +99,25 @@ has fewer lines.
 With `BENCH_CACHE=<dir>` set, run.sh keeps each label's builds in
 `<dir>/<label>-<key>/` and restores them into a later run with the same
 key, so runcpu does not build them again. Unset or empty, nothing changes.
-The key is a hash of what the label's binaries are built from; the
-material is in clear in the entry's `MANIFEST`, so diffing two of them
-shows why they differ:
+The directory may not be, contain or be inside the tree, the SPEC install
+or the output directory. The key is a hash of what the label's binaries
+are built from, including the built tools that compile them; the material
+is in clear in the entry's `MANIFEST`, so diffing two of them shows why
+they differ:
 
 | label    | key covers |
 |----------|------------|
-| all      | `spec/liballocs.cfg`, SPEC's `version.txt`, `cc -dumpfullversion` and `-dumpmachine`, `$CI_IMAGE_BUILT`, and the compiler variables of the environment if set (`CC`, `CPATH`, `LD_LIBRARY_PATH`, `CIL_LIBDIR`, ... see `buildcache.sh`) |
+| all      | `spec/liballocs.cfg`, SPEC's `version.txt`, `cc -dumpfullversion` and `-dumpmachine`, the host CPU as gcc sees it (the `-m...` and `--param` cache-size flags `-march=native` expands to), `$CI_IMAGE_BUILT`, and the compiler variables of the environment if set (`CC`, `CPATH`, `LD_LIBRARY_PATH`, `CIL_LIBDIR`, ... see `buildcache.sh`) |
 | `base`   | nothing more: not the tree |
-| `cil`    | the tree's path, the checked-out commits of `contrib/toolsub` and `contrib/cil`, and `contrib/Makefile` (how it builds cilpp); a cilpp compile reads nothing else from the tree |
-| `allocs` | the tree's path and `HEAD`, every submodule's checked-out commit (`git submodule status --recursive`), the tree's `config.mk`, and the output directory |
+| `cil`    | the tree's path, the checked-out commits of `contrib/toolsub` and `contrib/cil`, `contrib/Makefile` (how it builds cilpp), and the contents of the built cilpp and its wrapper scripts |
+| `allocs` | the tree's path and `HEAD`, every submodule's checked-out commit (`git submodule status --recursive`), the output directory, and the contents of the built files allocscc uses: `config.mk`, `include/`, `lib/`, the metadata tools and scripts in `tools/`, `tools/lang/c/` (allocscc, its CIL plugins), the built CIL (cilly) and the contrib libraries the tools load |
+
+Which built files those are was found with `strace -f -e trace=openat,execve`
+on a cilpp compile and on an allocscc compile and link in the CI container:
+a cilpp compile reads nothing else from the tree. Hashing them takes about
+0.1 s for `cil` and 2 s for `allocs` (570 files, 0.9 GB, mostly the tools'
+debug info). A built file the key needs that is missing means the tree is
+not built: the label is not cached, with a warning.
 
 The output directory is in the `allocs` key because the binaries differ
 with it (their build ids do) and liballocs finds their metadata under
@@ -118,17 +127,29 @@ the config, `<out-dir>/liballocs-<label>.cfg`) and builds anything they
 don't match.
 
 A label whose tree, or a submodule it depends on, has uncommitted changes
-to tracked files, or is not a git checkout, is built as without the cache,
-with a warning naming the directory. An entry that can't be restored, or
-whose binaries runcpu builds again anyway, gives a warning naming it:
-remove it. Failed builds are not kept, so they are tried again every run.
+to tracked files, or is not a git checkout, or whose key can't be worked
+out (a command for it fails), is built as without the cache, with one
+warning naming the cause. An entry that can't be restored, or whose
+binaries runcpu builds again anyway, gives a warning naming it: remove it.
+No failure of the cache stops a run.
 
-`BENCH_CACHE_KEEP` (default 3) entries are kept per label, the most recently
-used. `rm -rf` of the cache directory is always safe. At `test` size,
-505.mcf_r, 519.lbm_r, 544.nab_r and 557.xz_r make entries of 2 MB (`base`,
-`cil`) and 18 MB (`allocs`, 13 MB of it metadata); for all eight
-benchmarks expect about 70 MB, 80 MB and several hundred MB (502.gcc_r's
-`allocs` binary alone is 147 MB).
+Failed builds are not kept. When a later run builds a benchmark its entry
+lacks (one that failed then, or one added to the list), the entry is
+completed: a new entry with the old builds and the new ones, runcpu's
+hashes for all of them (from that run's config copy, which held the old
+ones and got the new) and, for `allocs`, the metadata of all of them, is
+swapped in for the old one (`run.sh: <label>: completed <entry> with N
+build(s)`). Entries are only ever added, swapped or removed whole, holding
+`<dir>/.lock` (`flock`); a run that can't get the lock within a minute
+builds without the cache, with a warning.
+
+`BENCH_CACHE_KEEP` (default 3; a whole number from 1 to 9999, anything
+else warns and means 3) entries are kept per label, the most recently
+used. `rm -rf` of the cache directory is safe when no run is using it. At
+`test` size, 505.mcf_r, 519.lbm_r, 544.nab_r and 557.xz_r make entries of
+2 MB (`base`, `cil`) and 18 MB (`allocs`, 13 MB of it metadata); for all
+eight benchmarks expect about 70 MB, 80 MB and several hundred MB
+(502.gcc_r's `allocs` binary alone is 147 MB).
 
 Those four benchmarks, all-fixes tree, machine mostly idle (runcpu's
 seconds per label, builds and runs; the runs are ~40 s of it):

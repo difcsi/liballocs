@@ -47,16 +47,20 @@ taskset -c "$core" true 2>/dev/null || \
 [ -n "$out" ] || usage
 out="$(realpath -m "$out")"
 refuse () { echo "run.sh: refusing to empty $out: $1" 1>&2; exit 2; }
+# and keep the build cache out of all three
+[ -z "${BENCH_CACHE:-}" ] || BENCH_CACHE="$(realpath -m "$BENCH_CACHE")"
+c="${BENCH_CACHE%/}"
+refuse_cache () { echo "run.sh: refusing BENCH_CACHE $BENCH_CACHE: $1" 1>&2; exit 2; }
 o="${out%/}"     # so that / contains everything
 for p in "$tree" "$(realpath -m "$SPEC")"; do
     case "$out/" in "$p"/*) refuse "inside $p" ;; esac
     case "$p/" in "$o"/*) refuse "contains $p" ;; esac
+    [ -n "${BENCH_CACHE:-}" ] || continue
+    case "$BENCH_CACHE/" in "$p"/*) refuse_cache "inside $p" ;; esac
+    case "$p/" in "$c"/*) refuse_cache "contains $p" ;; esac
 done
 if [ -n "${BENCH_CACHE:-}" ]; then
-    BENCH_CACHE="$(realpath -m "$BENCH_CACHE")"
-    case "$BENCH_CACHE/" in "$o"/*)
-        echo "run.sh: BENCH_CACHE $BENCH_CACHE is inside $out, which is emptied" 1>&2; exit 2 ;;
-    esac
+    case "$BENCH_CACHE/" in "$o"/*) refuse_cache "inside $out, which is emptied" ;; esac
 fi
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ] && [ ! -e "$out/.bench-out" ]; then
     refuse "not empty and not made by run.sh (no .bench-out)"
