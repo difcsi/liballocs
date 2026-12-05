@@ -77,7 +77,8 @@ def main(argv=None):
     red, rows = [], []
     if new.get("liballocs_build") == "failed":
         red.append("liballocs build failed")
-    for b in sorted(new["benchmarks"]):
+    gone = {b for b in (prev["benchmarks"] if prev else ()) if b not in new["benchmarks"] and all_ok(prev, b)}
+    for b in sorted(set(new["benchmarks"]) | gone):
         t, m = overheads(new, b)
         bt, bm = [], []
         for r in base_recs:
@@ -92,7 +93,8 @@ def main(argv=None):
             red.append("%s: rss regression %s vs baseline %s" % (b, x(m), x(mm)))
         if prev is not None and all_ok(prev, b) and not all_ok(new, b):
             red.append("%s: newly broken" % b)
-        bad = ["%s: %s" % (l, res(new, b, l).get("status", "missing"))
+        bad = ["missing"] if b in gone else \
+              ["%s: %s" % (l, res(new, b, l).get("status", "missing"))
                for l in LABELS if res(new, b, l).get("status") != "ok"]
         rows.append("| %s | %s | %s | %s | %s | %s | %s | %s |" % (
             b, x(tratio(new, b, "cil", "base")), x(tratio(new, b, "allocs", "cil")),
