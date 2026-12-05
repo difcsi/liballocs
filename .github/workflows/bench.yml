@@ -21,8 +21,6 @@ on:
         description: run even if this commit was measured with this harness already
         type: boolean
         default: false
-  push:
-    branches: [ bench-spec ]   # temporary, until this workflow is on master
 
 permissions:
   contents: read
@@ -33,7 +31,7 @@ concurrency:
 
 
 # SPEC CPU2017 on a liballocs tree, on the self-hosted runner on er-colo-inf01 (see ci.yml). Weekly runs
-# measure the upstream master tip; dispatch and push runs are recorded but never used as the baseline.
+# measure the upstream master tip; dispatched runs are recorded but never used as the baseline.
 # Results accumulate in /bench/results; /bench/scratch/run holds SPEC binaries, so it is never uploaded
 # and always removed; /bench/cache keeps SPEC binaries on purpose: never archive, upload or share it.
 # A run whose repo, ref, commit, setting and harness (bench/spec + CI image) are already in the history
@@ -49,9 +47,9 @@ jobs:
     timeout-minutes: 600
     env:
       BENCH_CORE: 5
-      REPO: ${{ inputs.repo || (github.event_name == 'push' && 'difcsi/liballocs') || 'stephenrkell/liballocs' }}
+      REPO: ${{ inputs.repo || 'stephenrkell/liballocs' }}
       REF: ${{ inputs.ref || 'master' }}
-      SETTING: ${{ inputs.setting || (github.event_name == 'push' && 'test') || 'ci' }}
+      SETTING: ${{ inputs.setting || 'ci' }}
       HISTORY: /bench/results/liballocs.jsonl
       BENCH_CACHE: /bench/cache     # run.sh's build cache (~/opt/liballocs-bench/cache on the host)
       BENCH_CACHE_LABELS: base cil  # an allocs build is never reused here: its key changes every run

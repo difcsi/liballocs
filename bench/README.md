@@ -224,10 +224,9 @@ lacks it, has happened yet.
 
 `workflow_dispatch` takes any `repo`, `ref` and `setting` (`ci` or `test`; a
 `paper` run would not finish within the job's 10 h limit, so it is done by
-hand, see "Running a paper measurement"). Until the workflow is on master, a
-push to `bench-spec` also runs it, on fork master at the `test` size.
-Dispatch and push runs are recorded but marked as such, and never used as the
-baseline.
+hand, see "Running a paper measurement"). The job runs only weekly or when
+dispatched by hand from the Actions tab. Dispatched runs are recorded but
+marked as such, and never used as the baseline.
 
 Dispatch only trees you trust. The measured tree's build and its `allocscc`
 run inside the job with `/bench` writable, so a hostile tree could append or
@@ -240,7 +239,7 @@ run must be using it) and check the history's last records by hand.
 The history is `~/opt/liballocs-bench/results/liballocs.jsonl` (`/bench/results`
 in the container), one JSON record per run: `schema` (1), `project`, `date`,
 `repo`, `ref`, `commit` (full SHA of the measured tree), `scheduled` (false for
-dispatch and push runs), `setting`, `core`, `harness` (below; records from before
+dispatched runs), `setting`, `core`, `harness` (below; records from before
 it existed have none, read as `""`), `loadavg`, `liballocs_build` (`ok` or
 `failed`), `harness_run` (`ok`; `failed` if `run.sh` exited non-zero or a label
 left no results; `not-run` after a failed build; records from before it have
@@ -259,7 +258,7 @@ failed build or run is always retried: a genuine failure comes back within
 minutes, and one caused by the machine must not stick). For a scheduled run
 only scheduled records count, so the weekly series (and the baseline, which is
 made of scheduled runs) has every commit the weekly job sees, even one
-dispatched by hand first; for a dispatch or push run any record counts. If one
+dispatched by hand first; for a dispatched run any record counts. If one
 does, every later step except the clean-up is skipped, the
 job summary says `Skipped: unchanged since <date> (<commit>)` (the newest record
 that counts) and the job is green. Otherwise the summary says why it ran
@@ -303,7 +302,7 @@ records whose tree built and whose harness run finished:
   yet`, or `warming up after a harness change (k/5): ...` when the records
   are there but from another harness: a new harness or CI image starts its
   baseline afresh rather than being compared with the old one.
-- a dispatch or push run, or any setting but `ci`, is never red: its summary
+- a dispatched run, or any setting but `ci`, is never red: its summary
   says `not a scheduled ci run: informational`. So a dispatched run whose
   harness run failed ends green; the summary lists `harness run failed` and
   the record has it (`harness_run` `failed`: not measured).
@@ -318,7 +317,7 @@ messages). The log is mode 600 and overwritten by the next run; it may contain
 benchmark output and the job's environment (`run.sh` is started without the
 runner's token variables), so never share, upload or paste it.
 
-The first run (push, fork master ba70a34, `test`, machine otherwise idle at the
+The first run (fork master ba70a34, `test`, machine otherwise idle at the
 end) took 36 minutes: checkout 44 s (the measured tree and its submodules are
 cloned afresh every run, since the bench scripts' checkout cleans the
 workspace), build 7 min, `run.sh` 28 min, the rest seconds. Statuses:
@@ -402,7 +401,7 @@ Nothing else in it may leave the machine.
 A paper run takes the best part of a day. Keep the workflow from running
 meanwhile, and during calibration runs: disable it (the Actions page,
 "Disable workflow"; enable it again after) or at least avoid Sunday 02:17
-UTC and do not push to or dispatch it, since a job building and running SPEC
+UTC and do not dispatch it, since a job building and running SPEC
 next to the measurement disturbs both.
 
 ## Dashboard publishing
