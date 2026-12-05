@@ -6,12 +6,15 @@ NOTE = "SPEC CPU2017 estimates; not official SPEC results."
 
 
 def rec(date="2026-12-06T02:14:00Z", commit="abcdef0123456789", scheduled=True,
-        setting="ci", build="ok", benches=None):
-    return {"schema": 1, "project": "liballocs", "date": date,
-            "repo": "stephenrkell/liballocs", "ref": "master", "commit": commit,
-            "scheduled": scheduled, "setting": setting, "core": 5, "loadavg": 1.0,
-            "liballocs_build": build,
-            "benchmarks": {} if benches is None else benches}
+        setting="ci", build="ok", benches=None, run=None):
+    r = {"schema": 1, "project": "liballocs", "date": date,
+         "repo": "stephenrkell/liballocs", "ref": "master", "commit": commit,
+         "scheduled": scheduled, "setting": setting, "core": 5, "loadavg": 1.0,
+         "liballocs_build": build,
+         "benchmarks": {} if benches is None else benches}
+    if run is not None:
+        r["harness_run"] = run
+    return r
 
 
 def bench(base=(40.0, 100), cil=(42.0, 100), allocs=(50.0, 200), allocs_status="ok"):
@@ -108,6 +111,17 @@ class ExportTest(unittest.TestCase):
         self.assertIn("line 2", err)
         self.assertIn("line 3", err)
         self.assertEqual(len(err.strip().splitlines()), 2)
+
+    def test_failed_harness_run_not_exported(self):
+        # an unfinished run is not a measurement; records without the field are
+        data, _ = self.run_export([
+            rec(date="2026-11-22T02:00:00Z", benches={"b": bench()}),
+            rec(date="2026-11-29T02:00:00Z", benches={"b": bench()}, run="ok"),
+            rec(benches={"b": bench(allocs_status="run-failed")}, run="failed")])
+        pts = self.get(data, "b", "allocs/base")["points"]
+        self.assertEqual([(p["date"], p["status"]) for p in pts],
+                         [("2026-11-22T02:00:00Z", "ok"), ("2026-11-29T02:00:00Z", "ok")])
+        self.assertEqual(data["updated"], "2026-11-29T02:00:00Z")
 
     def test_build_failed_with_benchmarks(self):
         data, _ = self.run_export([rec(build="failed", benches={"b": bench()})])

@@ -3,15 +3,21 @@ import json, os, subprocess, sys, tempfile, unittest
 CHECK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check.py")
 
 def rec(ratio=1.2, rss=1.0, scheduled=True, setting="ci", build="ok",
-        status="ok", bench="505.mcf_r", n=0):
+        status="ok", bench="505.mcf_r", n=0, run=None, harness=None):
     ok = {"status": "ok", "time_s": 40.0, "rss_kb": 1000}
     al = {"status": status, "time_s": 40.0 * ratio, "rss_kb": 1000 * rss} \
         if status == "ok" else {"status": status, "time_s": None, "rss_kb": None}
-    return {"schema": 1, "project": "liballocs", "date": "2026-12-%02dT02:00:00Z" % (n + 1),
-            "repo": "stephenrkell/liballocs", "ref": "master", "commit": "a" * 40,
-            "scheduled": scheduled, "setting": setting, "core": 5, "loadavg": 1.0,
-            "liballocs_build": build,
-            "benchmarks": {bench: {"base": dict(ok), "cil": dict(ok), "allocs": al}}}
+    r = {"schema": 1, "project": "liballocs", "date": "2026-12-%02dT02:00:00Z" % (n + 1),
+         "repo": "stephenrkell/liballocs", "ref": "master", "commit": "a" * 40,
+         "scheduled": scheduled, "setting": setting, "core": 5, "loadavg": 1.0,
+         "liballocs_build": build,
+         "benchmarks": {bench: {"base": dict(ok), "cil": dict(ok), "allocs": al}}}
+    # None: a record from before the field
+    if run is not None:
+        r["harness_run"] = run
+    if harness is not None:
+        r["harness"] = harness
+    return r
 
 class T(unittest.TestCase):
     def run_check(self, lines, *args):
@@ -120,6 +126,26 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("not a scheduled ci run: informational", s)
         self.assertIn("1.50x", s)
+
+    def test_harness_run_failed_red(self):
+        h = self.base5() + [rec(n=6)]
+        rc, s, _ = self.run_check(h + [rec(status="run-failed", run="failed", n=7)], "--alert")
+        self.assertEqual(rc, 1)
+        self.assertIn("- harness run failed", s)
+        self.assertNotIn("newly broken", s)
+
+    def test_baseline_ignores_failed_harness_run(self):
+        # three unfinished runs at 2.0 would make the window's median 2.0
+        h = self.base5() + [rec(2.0, run="failed", n=5 + i) for i in range(3)]
+        rc, s, _ = self.run_check(h + [rec(1.30, run="ok", n=9)], "--alert")
+        self.assertEqual(rc, 1)
+        self.assertIn("time regression 1.30x vs baseline 1.20x", s)
+
+    def test_newly_broken_skips_failed_harness_run(self):
+        h = self.base5() + [rec(status="run-failed", run="failed", n=6)]
+        rc, s, _ = self.run_check(h + [rec(status="validate-failed", n=7)], "--alert")
+        self.assertEqual(rc, 1)
+        self.assertIn("505.mcf_r: newly broken", s)
 
 if __name__ == "__main__":
     unittest.main()

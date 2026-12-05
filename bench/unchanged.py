@@ -6,10 +6,11 @@ usage: unchanged.py HISTORY --repo R --ref F --commit SHA --setting S --harness 
        unchanged.py --resolve REF < git-ls-remote-output
 
 The first prints "unchanged since <date> (<sha7>)" and exits 0 when HISTORY holds a
-record that counts (same five fields, tree built, scheduled if --scheduled), else
-"changed: <reason>" and exits 1. --validate exits 0 if R is owner/name and F a
-plausible ref. --resolve prints the commit REF names in `git ls-remote` output (a
-branch before a tag; a 40-hex REF is itself). Exit 2: usage or any other error.
+record that counts (same five fields, tree built, harness run finished, scheduled
+if --scheduled), else "changed: <reason>" and exits 1. --validate exits 0 if R is
+owner/name and F a plausible ref. --resolve prints the commit REF names in `git
+ls-remote` output (a branch before a tag; a 40-hex REF is itself). Exit 2: usage or
+any other error.
 """
 import argparse, json, re, sys
 
@@ -42,13 +43,17 @@ def verdict(recs, repo, ref, commit, setting, harness, scheduled):
     if not same:
         return False, "changed: no earlier run of %s %s at %s" % (repo, ref, setting)
     exact = [r for r in same if r.get("commit") == commit and r.get("harness", "") == harness]
-    # a failed build is retried; a scheduled run needs a scheduled record (the weekly series)
-    built = [r for r in exact if r.get("liballocs_build") != "failed"]
+    # a failed build or harness run is retried (records without harness_run finished);
+    # a scheduled run needs a scheduled record (the weekly series)
+    built = [r for r in exact if r.get("liballocs_build") != "failed"
+             and r.get("harness_run", "ok") != "failed"]
     hit = [r for r in built if not scheduled or r.get("scheduled") is True]
     if hit:
         return True, "unchanged since %s (%s)" % (hit[-1].get("date"), commit[:7])
     if built:
         return False, "changed: only an unscheduled run of this commit exists"
+    if exact and exact[-1].get("liballocs_build") != "failed":
+        return False, "changed: the last run of this commit did not finish"
     if exact:
         return False, "changed: the last run of this commit did not build"
     last = same[-1]

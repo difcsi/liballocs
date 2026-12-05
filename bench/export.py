@@ -61,7 +61,9 @@ def point(rec, bm, field, num, den):
 
 
 def build(recs):
-    recs = [r for r in recs if r.get("scheduled") is True and r.get("setting") == "ci"]
+    # an unfinished harness run is not a measurement (no harness_run: finished)
+    recs = [r for r in recs if r.get("scheduled") is True and r.get("setting") == "ci"
+            and r.get("harness_run", "ok") != "failed"]
     seen = set()
     pts = {}  # (benchmark, variant index) -> points
     for r in recs:

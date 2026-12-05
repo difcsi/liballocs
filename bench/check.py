@@ -50,6 +50,10 @@ def pct(new, base):
 def sched_ci(r):
     return r.get("scheduled") is True and r.get("setting") == "ci"
 
+def run_failed(r):
+    # run.sh did not finish (records without harness_run did)
+    return r.get("harness_run", "ok") == "failed"
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("history")
@@ -68,7 +72,7 @@ def main(argv=None):
         print("check.py: no usable records in %s" % a.history, file=sys.stderr)
         return 2
     new, earlier = recs[-1], recs[:-1]
-    prev_list = [r for r in earlier if sched_ci(r)]
+    prev_list = [r for r in earlier if sched_ci(r) and not run_failed(r)]
     prev = prev_list[-1] if prev_list else None
     qual = [r for r in prev_list if r.get("liballocs_build") == "ok"]
     base_recs = qual[-a.window:]
@@ -77,6 +81,8 @@ def main(argv=None):
     red, rows = [], []
     if new.get("liballocs_build") == "failed":
         red.append("liballocs build failed")
+    if run_failed(new):
+        red.append("harness run failed")
     gone = {b for b in (prev["benchmarks"] if prev else ()) if b not in new["benchmarks"] and all_ok(prev, b)}
     for b in sorted(set(new["benchmarks"]) | gone):
         t, m = overheads(new, b)
@@ -91,7 +97,7 @@ def main(argv=None):
             red.append("%s: time regression %s vs baseline %s" % (b, x(t), x(mt)))
         if mm is not None and m is not None and m > mm * (1 + a.threshold):
             red.append("%s: rss regression %s vs baseline %s" % (b, x(m), x(mm)))
-        if prev is not None and all_ok(prev, b) and not all_ok(new, b):
+        if prev is not None and not run_failed(new) and all_ok(prev, b) and not all_ok(new, b):
             red.append("%s: newly broken" % b)
         bad = ["missing"] if b in gone else \
               ["%s: %s" % (l, res(new, b, l).get("status", "missing"))

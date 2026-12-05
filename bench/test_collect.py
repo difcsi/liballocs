@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import re
@@ -10,6 +11,8 @@ import unittest
 here = os.path.dirname(os.path.abspath(__file__))
 data = os.path.join(here, "testdata", "collect")
 labels = ("base", "cil", "allocs")
+PARTIAL = ("collect.py: warning: no runcpu CSVs for cil, allocs: recording the harness "
+           "run as failed (did run.sh stop early?)\n")
 default_benchmarks = ("500.perlbench_r", "502.gcc_r", "505.mcf_r", "525.x264_r",
                       "557.xz_r", "519.lbm_r", "538.imagick_r", "544.nab_r")
 
@@ -48,6 +51,8 @@ class TestCollect(unittest.TestCase):
         self.assertEqual(r["core"], 5)
         self.assertIsInstance(r["loadavg"], float)
         self.assertEqual(r["liballocs_build"], "ok")
+        self.assertEqual(r["harness_run"], "ok")
+        self.assertEqual(list(r).index("harness_run"), list(r).index("liballocs_build") + 1)
         self.assertEqual(sorted(r["benchmarks"]),
                          ["502.gcc_r", "505.mcf_r", "519.lbm_r"])
         for b in r["benchmarks"].values():
@@ -113,6 +118,7 @@ class TestCollect(unittest.TestCase):
             r, err = record(d, "--tree-build-failed")
         self.assertEqual(err, "")
         self.assertEqual(r["liballocs_build"], "failed")
+        self.assertEqual(r["harness_run"], "not-run")
         self.assertEqual(sorted(r["benchmarks"]), sorted(default_benchmarks))
         for b in r["benchmarks"].values():
             self.assertEqual(b, {l: {"status": "build-failed", "time_s": None,
@@ -141,12 +147,15 @@ class TestCollect(unittest.TestCase):
         # seven lines for three iterations: the first is a setup command
         # (dropping the last instead would give 300)
         self.assertEqual(r["benchmarks"]["505.mcf_r"]["base"]["rss_kb"], 250)
-        self.assertEqual(err, "note: 505.mcf_r base: ignoring 1 setup rss line(s)\n")
+        # the fixture has base only
+        self.assertEqual(err, PARTIAL + "note: 505.mcf_r base: ignoring 1 setup rss line(s)\n")
 
     def test_rss_fewer_lines_than_iterations_warns(self):
         r, err = record(os.path.join(data, "fewer"))
         # two lines for three iterations: overall max for every iteration
         self.assertEqual(r["benchmarks"]["505.mcf_r"]["base"]["rss_kb"], 700000)
+        self.assertTrue(err.startswith(PARTIAL))   # the fixture has base only
+        err = err[len(PARTIAL):]
         self.assertRegex(err, r"^collect\.py: warning: 505\.mcf_r base: 2 rss lines for 3 iterations")
         self.assertEqual(len(err.strip().split("\n")), 1)
 
@@ -154,6 +163,7 @@ class TestCollect(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             r, err = record(d)
         self.assertEqual(r["liballocs_build"], "ok")
+        self.assertEqual(r["harness_run"], "failed")
         self.assertEqual(sorted(r["benchmarks"]), sorted(default_benchmarks))
         for b in r["benchmarks"].values():
             for res in b.values():
@@ -161,6 +171,27 @@ class TestCollect(unittest.TestCase):
         self.assertRegex(err, r"^collect\.py: warning: no runcpu CSVs under "
                          + re.escape(os.path.join(d, "result")) + ": ")
         self.assertEqual(len(err.strip().split("\n")), 1)
+
+    def test_run_failed(self):
+        # run.sh exited non-zero: the results it left are kept, the run is not a measurement
+        r, err = record(os.path.join(data, "ok"), "--run-failed")
+        self.assertEqual(err, "")
+        self.assertEqual(r["harness_run"], "failed")
+        self.assertEqual(r["liballocs_build"], "ok")
+        self.assertEqual(r["benchmarks"]["505.mcf_r"]["base"]["time_s"], 41.2)
+
+    def test_label_without_csvs_is_a_failed_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "out")
+            shutil.copytree(os.path.join(data, "ok"), out)
+            for f in glob.glob(os.path.join(out, "result", "CPU2017.003.*")):   # cil's
+                os.remove(f)
+            r, err = record(out)
+        self.assertEqual(r["harness_run"], "failed")
+        self.assertEqual(err, "collect.py: warning: no runcpu CSVs for cil: recording the "
+                         "harness run as failed (did run.sh stop early?)\n")
+        self.assertEqual(r["benchmarks"]["505.mcf_r"]["cil"]["status"], "run-failed")
+        self.assertEqual(r["benchmarks"]["505.mcf_r"]["allocs"]["status"], "ok")
 
     def test_append_after_unterminated_line(self):
         # a writer killed mid-line must not take the next record with it

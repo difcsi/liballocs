@@ -4,13 +4,15 @@ UNCHANGED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "unchanged.
 A, B = "a" * 40, "b" * 40
 
 def rec(commit=A, harness="h1", repo="stephenrkell/liballocs", ref="master",
-        setting="ci", scheduled=True, build="ok", n=0):
+        setting="ci", scheduled=True, build="ok", run=None, n=0):
     r = {"schema": 1, "project": "liballocs", "date": "2026-12-%02dT02:00:00Z" % (n + 1),
          "repo": repo, "ref": ref, "commit": commit, "scheduled": scheduled,
          "setting": setting, "core": 5, "harness": harness, "loadavg": 1.0,
          "liballocs_build": build, "benchmarks": {}}
     if harness is None:
         del r["harness"]
+    if run is not None:
+        r["harness_run"] = run
     return r
 
 class T(unittest.TestCase):
@@ -74,6 +76,17 @@ class T(unittest.TestCase):
     def test_failed_build_record_does_not_count(self):
         rc, out, _ = self.run_unchanged([rec(build="failed")])
         self.assertEqual((rc, out), (1, "changed: the last run of this commit did not build\n"))
+
+    def test_failed_harness_run_does_not_count(self):
+        rc, out, _ = self.run_unchanged([rec(run="failed")], scheduled=True)
+        self.assertEqual((rc, out), (1, "changed: the last run of this commit did not finish\n"))
+        rc, out, _ = self.run_unchanged([rec(run="failed")])
+        self.assertEqual(rc, 1)
+        rc, out, _ = self.run_unchanged([rec(run="ok", n=0), rec(run="failed", n=1)])
+        self.assertEqual((rc, out), (0, "unchanged since 2026-12-01T02:00:00Z (aaaaaaa)\n"))
+        # records from before harness_run: the run completed
+        rc, _, _ = self.run_unchanged([rec()], scheduled=True)
+        self.assertEqual(rc, 0)
 
     def test_older_built_record_counts_despite_newer_failed(self):
         rc, out, _ = self.run_unchanged([rec(n=0), rec(build="failed", n=1)])

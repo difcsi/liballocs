@@ -2,13 +2,16 @@
 """Turn one run.sh output directory into a run record (one JSON line).
 
 usage: collect.py --out-dir D --repo R --ref F --commit SHA --setting S
-                  --core N [--harness H] [--dispatch] [--tree-build-failed] [--append HISTORY]
+                  --core N [--harness H] [--dispatch] [--tree-build-failed] [--run-failed]
+                  [--append HISTORY]
 
 Reads runcpu's <out-dir>/result/*.csv (any number per label; the label is
 taken from the runcpu command each CSV records) and <out-dir>/rss/rss.txt
 (lines "<benchmark> <label> <maxrss_kb> <exit_status>", in run order).
 runcpu's CSV leaves a run that failed (RE, VE, ...) as an empty row, so
 each run's error codes are also read from its log, CPU2017.<run>.log.
+harness_run is "failed" with --run-failed (run.sh exited non-zero) or when a
+label left no CSVs: such a record is not a measurement.
 """
 
 import argparse
@@ -169,11 +172,12 @@ def rss_of(bench, label, lines, iterations):
 
 
 def collect(out_dir, tree_build_failed):
+    """-> ({benchmark: {label: result}}, labels that left no CSVs)"""
     by_label = {l: {} for l in LABELS}
     errors = {l: {} for l in LABELS}
     iterations = {l: None for l in LABELS}
     requested = set()
-    logs, missing = set(), set()
+    logs, missing, seen = set(), set(), set()
     found = sorted(glob.glob(os.path.join(out_dir, "result", "*.csv")))
     for path in found:
         label, req, n, run, results, dropped = parse_csv(path)
@@ -182,6 +186,7 @@ def collect(out_dir, tree_build_failed):
                  % (path, label, ", ".join(LABELS)))
             continue
         requested.update(req)
+        seen.add(label)
         iterations[label] = n
         for bench, res in results.items():
             by_label[label].setdefault(bench, []).extend(res)
@@ -202,6 +207,10 @@ def collect(out_dir, tree_build_failed):
         warn("no runcpu CSVs under %s: recording every benchmark as "
              "run-failed (did run.sh run? pass --tree-build-failed if the "
              "tree did not build)" % os.path.join(out_dir, "result"))
+    absent = [] if tree_build_failed else [l for l in LABELS if l not in seen]
+    if found and absent:
+        warn("no runcpu CSVs for %s: recording the harness run as failed (did "
+             "run.sh stop early?)" % ", ".join(absent))
     benches = sorted(requested) or list(DEFAULT_BENCHMARKS)
     rss = parse_rss(os.path.join(out_dir, "rss", "rss.txt"))
     out = {}
@@ -216,7 +225,7 @@ def collect(out_dir, tree_build_failed):
                 t = median([x for _, x in res])
                 r = rss_of(bench, label, rss.get((bench, label)), len(res))
             out[bench][label] = {"status": status, "time_s": t, "rss_kb": r}
-    return out
+    return out, absent
 
 
 def main():
@@ -230,9 +239,11 @@ def main():
     p.add_argument("--harness", default="")
     p.add_argument("--dispatch", action="store_true")
     p.add_argument("--tree-build-failed", action="store_true")
+    p.add_argument("--run-failed", action="store_true", help="run.sh exited non-zero")
     p.add_argument("--append", metavar="HISTORY")
     a = p.parse_args()
 
+    benchmarks, absent = collect(a.out_dir, a.tree_build_failed)
     with open("/proc/loadavg") as f:
         loadavg = float(f.read().split()[0])
     rec = {
@@ -249,7 +260,9 @@ def main():
         "harness": a.harness,
         "loadavg": loadavg,
         "liballocs_build": "failed" if a.tree_build_failed else "ok",
-        "benchmarks": collect(a.out_dir, a.tree_build_failed),
+        "harness_run": "not-run" if a.tree_build_failed else
+                       "failed" if a.run_failed or absent else "ok",
+        "benchmarks": benchmarks,
     }
     line = json.dumps(rec) + "\n"
     if a.append:
