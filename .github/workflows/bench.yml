@@ -55,6 +55,7 @@ jobs:
       HISTORY: /bench/results/liballocs.jsonl
       BENCH_CACHE: /bench/cache     # run.sh's build cache (~/opt/liballocs-bench/cache on the host)
       BENCH_CACHE_LABELS: base cil  # an allocs build is never reused here: its key changes every run
+      BENCH_THRESHOLD: "0.05"       # provisional until calibrated: max(0.05, 2 x largest spread), see bench/spread.py
     steps:
       - name: Checkout bench scripts
         uses: actions/checkout@v4
@@ -180,10 +181,11 @@ jobs:
               --commit "$SHA" --setting "$SETTING" --core "$BENCH_CORE" --harness "$HARNESS" \
               "$@" --append "$HISTORY"
       
-      # this step's status is the job's; --alert stays off until the thresholds are calibrated (later task)
+      # this step's status is the job's: red on a regression in a scheduled ci run (others are informational);
+      # export, publishing and clean-up still run after it
       - name: Check results
         if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
-        run: python3 bench/check.py "$HISTORY" --summary "$GITHUB_STEP_SUMMARY"
+        run: python3 bench/check.py "$HISTORY" --alert --threshold "$BENCH_THRESHOLD" --summary "$GITHUB_STEP_SUMMARY"
       
       - name: Export for dashboard
         id: export

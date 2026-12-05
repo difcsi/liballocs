@@ -88,7 +88,7 @@ rss.txt append, the same for every label. Test it with `cd bench &&
 python3 -m unittest test_submit -v` (needs `cc`).
 
 All of `bench/`'s tests (submit, log filter, build cache, collect, check,
-export, unchanged), from the repository's top, in about 30 s (needs `cc`):
+export, unchanged, spread), from the repository's top, in about 30 s (needs `cc`):
 
     python3 -m unittest discover -s bench -p 'test_*.py'
 
@@ -281,8 +281,10 @@ skipping; only runs of `run.sh` by hand (calibration, the paper measurement
 below) are not.
 
 `check.py` decides whether the job is red and writes its table to the job
-summary. Alerting (`--alert`) is off until the thresholds are calibrated, so
-for now the check only goes red on an unreadable or empty history.
+summary. The job runs it with `--alert` and `--threshold $BENCH_THRESHOLD`
+(0.05 until calibrated, see "Calibration"); an unreadable or empty history is
+red too. The steps after it (export, publishing request, clean-up) run either
+way.
 
 The rule. The newest record is checked against the earlier scheduled `ci`
 records whose tree built and whose harness run finished:
@@ -302,7 +304,9 @@ records whose tree built and whose harness run finished:
   are there but from another harness: a new harness or CI image starts its
   baseline afresh rather than being compared with the old one.
 - a dispatch or push run, or any setting but `ci`, is never red: its summary
-  says `not a scheduled ci run: informational`.
+  says `not a scheduled ci run: informational`. So a dispatched run whose
+  harness run failed ends green; the summary lists `harness run failed` and
+  the record has it (`harness_run` `failed`: not measured).
 
 Without `--alert` a red result reads `would fail (n)` and the job stays green.
 
@@ -335,6 +339,43 @@ workspace), build 7 min, `run.sh` 28 min, the rest seconds. Statuses:
 The upstream tip, 8a6c4ee, built and run by hand in the CI container at `test`
 size, gave the same statuses cell for cell (base 8/8, cil 7/8, allocs 1/8 ok). It lacks the
 fix for toolsub's `make -j` race, hence the job's build retry.
+
+## Calibration
+
+T = max(0.05, 2 × the largest spread), rounded up to a whole percent, where
+a spread is max/min − 1 of one benchmark's `allocs/base` time or RSS overhead
+over repeated runs of one commit on a quiet machine. Until ten such runs
+exist T is provisional at 5 % (the rule's floor), set in one place: the
+workflow's `BENCH_THRESHOLD`.
+
+To calibrate (keep the workflow from running meanwhile, see "Running a paper
+measurement"):
+
+1. ten times, on one built tree, in the CI container as under "Running"
+   (the same commit, harness and core every time; `$B` is
+   `~/opt/liballocs-bench`; a separate file, not the history):
+
+       bench/spec/run.sh ci <tree> $B/scratch/cal
+       python3 bench/collect.py --out-dir $B/scratch/cal --repo <repo> --ref <ref> \
+           --commit <sha> --setting ci --core 5 --harness <harness> --dispatch \
+           --append $B/results/calibration.jsonl
+
+2. `python3 bench/spread.py $B/results/calibration.jsonl --markdown`:
+   per benchmark, the runs with an overhead (all three labels ok) and the
+   time and RSS spread, then `threshold: 0.NN` as the last line. It uses only
+   `ci` records whose tree built and whose harness run finished, refuses
+   (exit 2) records of more than one commit or harness, and with fewer than 5
+   runs marks T `provisional` and exits 1. A benchmark far noisier than the
+   rest is named: consider leaving it out of the red check rather than
+   raising T for all;
+3. put the printed threshold into `BENCH_THRESHOLD` in
+   `.github/workflows/bench.yml`, and paste the table at the end of this
+   section with the date and the commit.
+
+Only benchmarks with all three labels ok get an overhead, a spread and a
+time or RSS check. The weekly job measures the upstream tree, where today
+only 519.lbm_r is ok under `allocs` (see the first run above), so only it is
+checked for regressions until more of them build and run under `allocs`.
 
 ## Running a paper measurement
 
