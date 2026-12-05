@@ -87,6 +87,9 @@ def write_atomic(path, data):
         with os.fdopen(fd, "w") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
+        um = os.umask(0)
+        os.umask(um)
+        os.chmod(tmp, 0o644 & ~um)  # mkstemp makes 0600; the web side must read it
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)
