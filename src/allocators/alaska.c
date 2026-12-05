@@ -515,7 +515,7 @@ static void alaska_free(struct allocated_chunk *start)
 
 struct allocator __alaska_heap_allocator = {
 	.name = "alaska",
-	.min_alignment = 16, /* Alaska aligns allocations to 16 bytes (AlignedSize). */
+	.min_alignment = 8, /* newer Alaska aligns objects to 8 bytes only (16 before) */
 	/* NOT cacheable: Alaska's GC compacts/relocates objects, so a cached
 	 * base/size would go stale after a collection. */
 	.is_cacheable = 0,
