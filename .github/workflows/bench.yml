@@ -13,9 +13,9 @@ on:
         description: branch, tag or commit to measure
         default: master
       setting:
-        description: run.sh setting
+        description: run.sh setting (paper runs are done by hand, see bench/README.md)
         type: choice
-        options: [ ci, paper, test ]
+        options: [ ci, test ]
         default: ci
       force:
         description: run even if this commit was measured with this harness already

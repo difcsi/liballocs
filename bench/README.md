@@ -208,8 +208,9 @@ is not cached in the job: its key has the tree's `HEAD` and the contents of
 the built tools, and a fresh build of the same commit does not give the same
 tools, so an entry stored by the job could never be reused, only evicted.
 
-`workflow_dispatch` takes any `repo`, `ref` and `setting` (`ci`, `paper` or
-`test`). Until the workflow is on master, a push to `bench-spec` also runs it,
+`workflow_dispatch` takes any `repo`, `ref` and `setting` (`ci` or `test`; a
+`paper` run would not finish within the job's 10 h limit, so it is done by
+hand, see "Running a paper measurement"). Until the workflow is on master, a push to `bench-spec` also runs it,
 on fork master at the `test` size. Dispatch and push runs are recorded but
 marked as such, and never used as the baseline.
 
@@ -253,8 +254,8 @@ makes the next run happen on the same commit; changes to this README,
 `collect.py`, `check.py`, `export.py` or the workflow do not. It does not cover
 the workflow's own build commands, `BENCH_CORE` or the SPEC install either:
 dispatch with `force` after changing those. Every dispatched run is subject to
-skipping, `setting: paper` included; only runs of `run.sh` by hand (calibration,
-the paper measurement below) are not.
+skipping; only runs of `run.sh` by hand (calibration, the paper measurement
+below) are not.
 
 `check.py` decides whether the job is red and writes its table to the job
 summary. Alerting (`--alert`) is off until the thresholds are calibrated, so
