@@ -52,6 +52,7 @@ jobs:
       REF: ${{ inputs.ref || 'master' }}
       SETTING: ${{ inputs.setting || (github.event_name == 'push' && 'test') || 'ci' }}
       HISTORY: /bench/results/liballocs.jsonl
+      BENCH_CACHE: /bench/cache     # run.sh's build cache (~/opt/liballocs-bench/cache on the host)
     steps:
       - name: Checkout bench scripts
         uses: actions/checkout@v4
@@ -116,18 +117,23 @@ jobs:
           git config --global --add safe.directory '*'
           git submodule foreach --recursive -q 'git clean -ffdxq && git reset -q --hard'
       
-      # a failed build is recorded as such, not fatal
+      # a failed build is recorded as such, not fatal. A failed build is tried once more, incrementally:
+      # the tree has a known make -j race in a submodule, and a flaky race must not become a failed build.
+      # sh -e ignores errors inside a function called left of ||, hence the && chain
       - name: Build tree
         id: build
         if: steps.decide.outputs.skip == 'false'
         continue-on-error: true
         working-directory: tree
         run: |
-          make -C contrib -j $(nproc)
-          . contrib/env.sh
-          ./autogen.sh
-          ./configure
-          make -j $(nproc)
+          build () {
+              make -C contrib -j $(nproc) &&
+              . contrib/env.sh &&
+              ./autogen.sh &&
+              ./configure &&
+              make -j $(nproc)
+          }
+          build || { echo "build failed once, retrying"; build; }
       
       # a crashed harness still reaches collect. runcpu's console dumps failed commands' output and
       # environment, so it goes to /bench/scratch/run.log (mode 600); the log shows only spec/logfilter.sh's lines
