@@ -3,7 +3,7 @@
 # usage: run.sh <ci|paper|test> <liballocs-tree> <out-dir> [benchmark...]
 # Builds and runs each benchmark three ways (labels base, cil, allocs; or
 # just those in $BENCH_LABELS), each run pinned to core $BENCH_CORE by
-# submit.py, which also appends its peak RSS to <out-dir>/rss/rss.txt.
+# submit.c, which also appends its peak RSS to <out-dir>/rss/rss.txt.
 # Exits 0 if runcpu produced results, even if some benchmarks failed.
 
 set -e
@@ -56,6 +56,9 @@ fi
 rm -rf "$out" && mkdir -p "$out/result" "$out/rss" && touch "$out/.bench-out"
 # runcpu writes hashes back into its config, so give it a copy
 cp "$here/liballocs.cfg" "$out/liballocs.cfg"
+# the submit wrapper, built per run: it must be small (see submit.c)
+cc -O2 -o "$out/submit" "$here/submit.c" || \
+    { echo "$0: can't compile $here/submit.c" 1>&2; exit 2; }
 
 # runcpu writes temporaries under $SPEC/tmp or $SPEC/config before it reads
 # output_root, so run it from a shadow top: links into the read-only
@@ -68,7 +71,7 @@ done
 ln -s "$SPEC/config/flags" "$top/config/flags"
 
 export BENCH_TREE="$tree" BENCH_OUT="$out" BENCH_CORE="$core" \
-    BENCH_SUBMIT="$here/submit.py"
+    BENCH_SUBMIT="$out/submit"
 # what shrc sets up; shrc itself refuses a tree whose config/ we can't write
 export SPEC="$top" PATH="$top/bin:$PATH" SPECPERLLIB="$top/bin/lib:$top/bin"
 cd "$out"

@@ -31,7 +31,10 @@ holding:
 - `status.txt`: `<benchmark> <label> <status>` per benchmark and label, from
   the CSVs (`S` ok, `CE` build failed, `RE` run failed, `VE` wrong output)
 - `rss/rss.txt`: `<benchmark> <label> <maxrss_kb> <exit_status>`, one line
-  per benchmark command, in the order they ran
+  per benchmark command, in the order they ran; `<benchmark>` is `unknown`
+  if the command ran outside a `NNN.name` dir; `<exit_status>` is 128+signal
+  if it was killed, 127 if it could not be run
+- `submit`: the submit wrapper, built from `spec/submit.c`
 - SPEC's binaries, sources and run directories (`benchspec/`, `spec/`,
   `meta/`)
 
@@ -71,10 +74,17 @@ allocscc takes a bare `-z muldefs` apart). Only the driver differs (and
 whatever it adds itself), so `allocs/cil` is liballocs' cost and
 `cil/base` CIL's.
 
-`spec/submit.py` is runcpu's `submit` for every label: it pins itself to
-`$BENCH_CORE`, runs the command (preloading liballocs for `allocs`), then
-appends the command's peak RSS (`getrusage(RUSAGE_CHILDREN)`) and exit
-status to `rss/rss.txt`.
+`spec/submit.c` is runcpu's `submit` for every label; run.sh compiles it
+into `<out-dir>/submit` with `cc` at the start of each run. It pins itself
+to `$BENCH_CORE`, forks, and the child execs the command (with
+`LD_PRELOAD` and `META_BASE` set for `allocs` only, so liballocs is loaded
+into the benchmark and nothing else). It then appends the command's peak
+RSS (`ru_maxrss` from `wait4`) and exit status to `rss/rss.txt`. It is C
+because a child's maxrss starts at the RSS of the process it was forked
+from: a python wrapper put ~10 MB under every reading (`/bin/true` read
+10292 kB; now 1312 kB). runcpu times the whole submit line, so the timed
+region holds the benchmark plus one small fork/exec/wait4 and the
+rss.txt append, the same for every label.
 
 Lines per benchmark per iteration in `rss.txt` = commands in the run dir's
 `speccmds.cmd`; at `test` size: perlbench 2, xz 12, the others 1.
