@@ -21,5 +21,5 @@
 	url = https://github.com/stephenrkell/elftin.git
 [submodule "contrib/cil"]
 	path = contrib/cil
-	url = https://github.com/stephenrkell/cil.git
+	url = https://github.com/difcsi/cil.git
     branch = goblint-develop+srk
