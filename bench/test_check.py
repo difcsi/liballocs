@@ -69,15 +69,39 @@ class T(unittest.TestCase):
         self.assertIn("warming up (3/5)", s)
 
     def test_baseline_ignores_dispatch_and_paper(self):
-        junk = [rec(2.0, scheduled=False, n=i) for i in range(3)] + \
-               [rec(2.0, setting="paper", n=i) for i in range(3, 5)]
-        h = junk + self.base5() + [rec(1.25, n=6)]
-        rc, s, _ = self.run_check(h, "--alert")
+        # junk at 2.0 interleaved and trailing: the last 5 raw records include it
+        h = []
+        for i in range(5):
+            h += [rec(n=i), rec(2.0, scheduled=False, n=i)]
+        h += [rec(2.0, setting="paper", n=8), rec(2.0, scheduled=False, n=9)]
+        rc, s, _ = self.run_check(h + [rec(1.25, n=10)], "--alert")
         self.assertEqual(rc, 0)
         self.assertNotIn("warming up", s)
-        h = junk + self.base5() + [rec(1.30, n=6)]
-        rc, s, _ = self.run_check(h, "--alert")
+        rc, s, _ = self.run_check(h + [rec(1.30, n=10)], "--alert")
         self.assertEqual(rc, 1)
+
+    def test_baseline_ignores_failed_build(self):
+        # failed-build records at 2.0 sit in the last raw positions
+        h = self.base5()
+        h[3] = rec(2.0, build="failed", n=3)
+        h += [rec(2.0, build="failed", n=6)]
+        # 4 good records left: warming up, and the 2.0 ones are not in the baseline
+        rc, s, _ = self.run_check(h + [rec(1.25, n=7)], "--alert")
+        self.assertEqual(rc, 0)
+        self.assertIn("warming up (4/5)", s)
+        h = [rec(n=9)] + h        # 5 good records: window is exactly them
+        rc, s, _ = self.run_check(h + [rec(1.25, n=7)], "--alert")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("warming up", s)
+        rc, s, _ = self.run_check(h + [rec(1.30, n=7)], "--alert")
+        self.assertEqual(rc, 1)
+
+    def test_missing_benchmark_red(self):
+        h = self.base5() + [rec(n=6)]
+        rc, s, _ = self.run_check(h + [rec(n=7, bench="519.lbm_r")], "--alert")
+        self.assertEqual(rc, 1)
+        self.assertIn("505.mcf_r: newly broken", s)
+        self.assertIn("| 505.mcf_r | – | – | – | – | missing |", s)
 
     def test_skips_corrupt_lines(self):
         h = self.base5()[:2] + ['{"schema": 1, "da'] + self.base5()[2:] + [rec(1.30, n=6)]
