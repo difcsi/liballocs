@@ -517,12 +517,8 @@ static void alaska_free(struct allocated_chunk *start)
 			 */
 			
 			if(5 <= __liballocs_debug_level) {
-				debug_printf(0, "alaska_free called for chunk at %p\n", (void *) start);
-			} else {
-				void *handle = pf_alaska_handle_for(start);
-				debug_printf(0, "DEBUG MODE WARNING: alaska_free called for handle %p -> %p\n", (void *) handle, (void *) start);
-				// alaska_hfree_now(handle); // HACK: This really shouldn't be triggered on debug level. 
-				
+				void *handle = pf_alaska_handle_for ? pf_alaska_handle_for(start) : NULL;
+				debug_printf(5, "alaska_free called for handle %p -> %p\n", (void *) handle, (void *) start);
 			}
 		}
 	} else {
