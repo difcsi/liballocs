@@ -490,9 +490,11 @@ static void alaska_drop_object(void *base, void *key, unsigned long how)
 	 * reservation is permanent and its pages are recycled within Alaska. */
 	if (alaska_is_huge_base(base))
 	{
+		__liballocs_lock();
 		struct big_allocation *b =
 			__lookup_bigalloc_from_root(base, &__alaska_heap_allocator, NULL);
 		if (b) __liballocs_delete_bigalloc_at(b->begin, &__alaska_heap_allocator);
+		__liballocs_unlock();
 	}
 }
 
@@ -760,7 +762,9 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
 			page_size = e - b;
 		}
 		/* Already claimed (e.g. by an earlier query into the same page)? Then the
-		 * leaf lookup simply hadn't been retried yet; report success. */
+		 * leaf lookup simply hadn't been retried yet; report success. Under the
+		 * pageindex lock, so two threads cannot both claim it. */
+		__liballocs_lock();
 		if (__lookup_deepest_bigalloc(ptr)) ret = 1;
 		else ret = (NULL != __liballocs_new_bigalloc(
 			page_base,
@@ -769,6 +773,7 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
 			NULL, /* allocator_private_free */
 			NULL, /* maybe_parent -- top-level; Alaska pages are page-aligned */
 			&__alaska_heap_allocator));
+		__liballocs_unlock();
 	}
 
 	in_alaska_allocator = 0;
