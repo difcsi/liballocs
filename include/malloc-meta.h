@@ -128,4 +128,27 @@ static inline lifetime_insert_t *lifetime_insert_for_chunk(void *userptr, sizefn
 }
 #define INSERT_TYPE struct insert
 
+/* The policy mask is the top nibble of the insert's last byte. Threads attach
+ * and detach policies at once (and Alaska's GC from its barrier), so the mask
+ * is changed with atomics on that byte, never through the bitfield; the other
+ * bits of the byte are left as they are. Each returns the mask before.
+ * That is where the bitfield is on a little-endian target: bitfields fill each
+ * unit from its least significant bit, so the last 4 of the 64 bits are the top
+ * of the last byte. */
+#ifdef __cplusplus
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && sizeof (struct insert) == 8,
+	"the lifetime_policies_* helpers assume an 8-byte little-endian insert");
+#else
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && sizeof (struct insert) == 8,
+	"the lifetime_policies_* helpers assume an 8-byte little-endian insert");
+#endif
+static inline unsigned char *lifetime_policies_byte(struct insert *ins)
+{ return (unsigned char *) ins + sizeof (struct insert) - 1; }
+static inline unsigned lifetime_policies_load(struct insert *ins)
+{ return __atomic_load_n(lifetime_policies_byte(ins), __ATOMIC_ACQUIRE) >> 4; }
+static inline unsigned lifetime_policies_set(struct insert *ins, unsigned flags)
+{ return __atomic_fetch_or(lifetime_policies_byte(ins), (unsigned char) (flags << 4), __ATOMIC_ACQ_REL) >> 4; }
+static inline unsigned lifetime_policies_clear(struct insert *ins, unsigned flags)
+{ return __atomic_fetch_and(lifetime_policies_byte(ins), (unsigned char) ~(flags << 4), __ATOMIC_ACQ_REL) >> 4; }
+
 #endif

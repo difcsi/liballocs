@@ -66,7 +66,8 @@ static inline struct allocator *leaf_allocator_claiming(const void *obj,
 }
 
 static inline INSERT_TYPE *get_lifetime_insert_info(const void *obj,
-		const void **out_allocstart, void (**out_free_fn)(struct allocated_chunk *))
+		const void **out_allocstart, void (**out_free_fn)(struct allocated_chunk *),
+		struct allocator **out_allocator)
 {
 	if ((char *) obj < MINIMUM_USER_ADDRESS || (char *) obj > MAXIMUM_USER_ADDRESS)
 		return NULL;
@@ -81,6 +82,7 @@ static inline INSERT_TYPE *get_lifetime_insert_info(const void *obj,
 	if (err) return NULL;
 	if (out_allocstart) *out_allocstart = allocstart;
 	if (out_free_fn) *out_free_fn = a->free;
+	if (out_allocator) *out_allocator = a;
 
 
 	return lifetime_insert_for_chunk(allocstart, a->get_size);
@@ -90,8 +92,8 @@ void __liballocs_attach_lifetime_policy(int policy_id, const void *obj)
 {
 	assert(policy_id >= 0);
 
-	INSERT_TYPE *lti = get_lifetime_insert_info(obj, NULL, NULL);
-	if (lti) lti->with_type.lifetime_policies |= LIFETIME_POLICY_FLAG(policy_id);
+	INSERT_TYPE *lti = get_lifetime_insert_info(obj, NULL, NULL, NULL);
+	if (lti) lifetime_policies_set(lti, LIFETIME_POLICY_FLAG(policy_id));
 }
 
 void __liballocs_detach_lifetime_policy(int policy_id, const void *obj)
@@ -100,11 +102,17 @@ void __liballocs_detach_lifetime_policy(int policy_id, const void *obj)
 
 	const void *allocstart;
 	void (*free_fn)(struct allocated_chunk *);
-	INSERT_TYPE *lti = get_lifetime_insert_info(obj, &allocstart, &free_fn);
+	struct allocator *a;
+	INSERT_TYPE *lti = get_lifetime_insert_info(obj, &allocstart, &free_fn, &a);
 	if (lti)
 	{
-		lti->with_type.lifetime_policies &= ~LIFETIME_POLICY_FLAG(policy_id);
-		if (!lti->with_type.lifetime_policies) free_fn((struct allocated_chunk *) allocstart);
+		unsigned flag = LIFETIME_POLICY_FLAG(policy_id);
+		unsigned before = lifetime_policies_clear(lti, flag);
+		/* Exactly one detach empties the mask. An Alaska object is freed only by
+		 * the detach that took its last policy: one that held nothing must not
+		 * free what another thread's detach is freeing. */
+		if (a == &__alaska_heap_allocator ? before == flag : !(before & ~flag))
+			free_fn((struct allocated_chunk *) allocstart);
 	}
 }
 
@@ -114,7 +122,7 @@ void __notify_ptr_write(const void **dest, const void *val)
 	// Override version in liballocs.c
 	const void *old_val = *dest;
 	const void *old_allocstart;
-	INSERT_TYPE *old_lti = get_lifetime_insert_info(old_val, &old_allocstart, NULL);
+	INSERT_TYPE *old_lti = get_lifetime_insert_info(old_val, &old_allocstart, NULL, NULL);
 	if (old_lti && HAS_LIFETIME_POLICIES_ATTACHED(old_lti->with_type.lifetime_policies))
 	{
 		// Must be saved on stack to prevent use after free of old_lti
@@ -140,7 +148,7 @@ void __notify_ptr_write(const void **dest, const void *val)
 	}
 
 	const void *new_allocstart;
-	INSERT_TYPE *new_lti = get_lifetime_insert_info(val, &new_allocstart, NULL);
+	INSERT_TYPE *new_lti = get_lifetime_insert_info(val, &new_allocstart, NULL, NULL);
 	if (new_lti && HAS_LIFETIME_POLICIES_ATTACHED(new_lti->with_type.lifetime_policies))
 	{
 		for (unsigned i = 1; i < LIFETIME_POLICIES; ++i)
