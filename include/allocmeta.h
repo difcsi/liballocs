@@ -479,6 +479,8 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr);
 /* True if `caller` (a PC) lies in the Alaska runtime's loaded object; lets the mmap
  * allocator skip indexing mappings the runtime makes for its own use. */
 _Bool __alaska_is_runtime_caller(const void *caller);
+/* True on the thread that has stopped the world for Alaska's barrier: take no locks. */
+_Bool __alaska_world_stopped_here(void);
 void __alaska_allocator_record_object(void *base, const void *site, unsigned long size);
 void __alaska_allocator_forget_object(void *base);
 /* Does Alaska reserve room for our insert at the end of its objects? */

@@ -180,10 +180,23 @@ void __liballocs_nudge_mmap(void **p_addr, size_t *p_length, int *p_prot, int *p
 // abort(), memcpy(), memmove(), malloc_usable_size(). The wisdom of preloading even these
 // is questionable, because the guest code may not hit the preloaded versions
 // anyway, depending on how it is linked.
+/* Alaska's runtime maps memory for itself, also with the world stopped, when a
+ * stopped thread may hold our lock, and in its no-stop regions. For it, just make
+ * the call: take no lock, nudge nothing, index nothing (its mappings are never
+ * indexed: see do_mmap). */
+#define ALASKA_RUNTIME_CALL(caller) \
+	(__alaska_is_runtime_caller(caller) || __alaska_world_stopped_here())
+
 #undef mmap
 void *mmap(void *addr, size_t length, int prot, int flags,
                   int fd, off_t offset)
 {
+	if (ALASKA_RUNTIME_CALL(__builtin_return_address(0)))
+	{
+		void *ret = raw_mmap(addr, length, prot, flags, fd, offset);
+		if (MMAP_RETURN_IS_ERROR(ret)) { errno = -(int) (size_t) ret; ret = MAP_FAILED; }
+		return ret;
+	}
 	/* We always nudge, even for mmaps we do ourselves. This is because 
 	 * the nudge function implements some global placement policy that even
 	 * our memtables must adhere to. As in the trap path, the mapping change
@@ -269,10 +282,42 @@ void *mmap(void *addr, size_t length, int prot, int flags,
 void *mmap64(void *addr, size_t length, int prot, int flags,
                   int fd, off_t offset) __attribute__((alias("mmap")));
 
+/* Only so that Alaska's runtime is seen as the caller (in the trap, libc is):
+ * everyone else gets what the trap would do. */
+int munmap(void *addr, size_t length)
+{
+	void *caller = __builtin_return_address(0);
+	int ret;
+	if (ALASKA_RUNTIME_CALL(caller)) ret = raw_munmap(addr, length);
+	else
+	{
+		__liballocs_lock();
+		ret = raw_munmap(addr, length);
+		if (ret == 0 && __liballocs_systrap_is_initialized)
+			__mmap_allocator_notify_munmap(addr, length, caller);
+		__liballocs_unlock();
+	}
+	if (ret < 0) { errno = -ret; return -1; }
+	return ret;
+}
+
 void *mremap(void *old_addr, size_t old_size, size_t new_size, int mremap_flags, ... /* void *new_address */)
 {
 	static void *(*orig_mremap)(void *, size_t, size_t, int, ...);
 	va_list ap;
+	if (ALASKA_RUNTIME_CALL(__builtin_return_address(0)))
+	{
+		void *new_address = NULL;
+		if (mremap_flags & MREMAP_FIXED)
+		{
+			va_start(ap, mremap_flags);
+			new_address = va_arg(ap, void *);
+			va_end(ap);
+		}
+		void *ret = raw_mremap(old_addr, old_size, new_size, mremap_flags, new_address);
+		if (MMAP_RETURN_IS_ERROR(ret)) { errno = -(int) (size_t) ret; ret = MAP_FAILED; }
+		return ret;
+	}
 	if (!orig_mremap)
 	{
 		orig_mremap = dlsym(RTLD_NEXT, "mremap");

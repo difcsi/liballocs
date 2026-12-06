@@ -48,6 +48,9 @@ extern unsigned long  alaska_liballocs_insert_reserve(void) __attribute__((weak)
  * object, and the program's free, which our hfree hands on to. */
 extern int            alaska_liballocs_free(void *backing_base, unsigned long how) __attribute__((weak));
 extern void           alaska_program_free(void *ptr) __attribute__((weak));
+/* Is the calling thread the one that has stopped (or is stopping) the world for a
+ * barrier? Lock-free and async-signal-safe. */
+extern int            alaska_world_stopped_by_me(void) __attribute__((weak));
 /* liballocs is LD_PRELOADed, so it is relocated at process start -- BEFORE libalaska
  * is dlopened (as a DT_NEEDED of the first Alaska-transformed .so). Its weak
  * undefined references to the alaska_* symbols above therefore bind to 0 at load and
@@ -68,6 +71,7 @@ static void           *(*pf_alaska_handle_for)(void *);
 static unsigned long  (*pf_alaska_liballocs_insert_reserve)(void);
 static int            (*pf_alaska_liballocs_free)(void *, unsigned long);
 static void           (*pf_alaska_program_free)(void *);
+static int            (*pf_alaska_world_stopped_by_me)(void);
 /* alaska::is_initialized() -- reads a plain volatile bool, so it is safe to call at
  * any moment (even while libalaska is still loading). Called from HERE (the preload)
  * through a fake_dlsym-resolved pointer -- a direct call, NOT libalaska's lazy PLT --
@@ -101,6 +105,7 @@ static void alaska_resolve_syms(void)
 	if (!pf_alaska_liballocs_insert_reserve) pf_alaska_liballocs_insert_reserve = &alaska_liballocs_insert_reserve ? alaska_liballocs_insert_reserve : alaska_lockfree_sym("alaska_liballocs_insert_reserve");
 	if (!pf_alaska_liballocs_free)   pf_alaska_liballocs_free   = &alaska_liballocs_free   ? alaska_liballocs_free   : alaska_lockfree_sym("alaska_liballocs_free");
 	if (!pf_alaska_program_free)     pf_alaska_program_free     = &alaska_program_free     ? alaska_program_free     : alaska_lockfree_sym("alaska_program_free");
+	if (!pf_alaska_world_stopped_by_me) pf_alaska_world_stopped_by_me = &alaska_world_stopped_by_me ? alaska_world_stopped_by_me : alaska_lockfree_sym("alaska_world_stopped_by_me");
 	if (!pf_alaska_is_initialized)   pf_alaska_is_initialized   = alaska_lockfree_sym("_ZN6alaska14is_initializedEv"); // HACK
 	/* Latch only once the symbols the query path needs are in hand. */
 	if (pf_alaska_object_base && pf_alaska_object_size && pf_alaska_heap_page_extent
@@ -114,6 +119,15 @@ static void alaska_resolve_syms(void)
  * runtime is mapped (its dynsym enters the link map the moment it is). Used by the
  * mmap allocator to skip indexing mappings the runtime makes for its own use. */
 static struct link_map *alaska_runtime_lm;   /* NULL until identified */
+
+/* Has this thread stopped the world (Alaska's barrier)? Then a stopped thread may
+ * hold any of our locks, so we must take none. Lock-free; only once Alaska's
+ * symbols are resolved (its notifications do that before any barrier). */
+_Bool __alaska_world_stopped_here(void)
+{
+	if (!__atomic_load_n(&alaska_syms_resolved, __ATOMIC_ACQUIRE)) return 0;
+	return pf_alaska_world_stopped_by_me && pf_alaska_world_stopped_by_me();
+}
 
 _Bool __alaska_is_runtime_caller(const void *caller)
 {
@@ -763,7 +777,9 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
 		}
 		/* Already claimed (e.g. by an earlier query into the same page)? Then the
 		 * leaf lookup simply hadn't been retried yet; report success. Under the
-		 * pageindex lock, so two threads cannot both claim it. */
+		 * pageindex lock, so two threads cannot both claim it. FIXME: the extent
+		 * was asked outside it (no Alaska call under our lock), so a huge object
+		 * freed since can still leave this claim over an unmapped range. */
 		__liballocs_lock();
 		if (__lookup_deepest_bigalloc(ptr)) ret = 1;
 		else ret = (NULL != __liballocs_new_bigalloc(

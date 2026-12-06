@@ -39,6 +39,7 @@ void __mmap_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
 void __brk_allocator_notify_brk(void *new_curbrk, const void *caller) __attribute__((weak));
 _Bool __static_file_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
 _Bool __static_segment_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
+_Bool __alaska_world_stopped_here(void) __attribute__((weak));
 extern _Bool __liballocs_is_initialized __attribute__((weak));
 int __liballocs_global_init(void);
 /* avoid standard headers */
@@ -54,12 +55,30 @@ int close(int fd);
 		? *(void**) ((uintptr_t) (((s)->saved_context->uc.uc_mcontext).MC_REG(rsp, RSP))) \
 		: (void*) (((s)->saved_context->uc.uc_mcontext).MC_REG(rip, RIP)) ) */
 
+/* Has this thread stopped the world (Alaska's barrier)? Then a stopped thread may
+ * hold the pageindex lock: make the call, take no lock, index nothing. Alaska's
+ * own mappings are never indexed (see do_mmap); say so once if one was. */
+#define WORLD_STOPPED_HERE (&__alaska_world_stopped_here && __alaska_world_stopped_here())
+static void say_if_indexed(void *addr, size_t len)
+{
+	static int said;
+	if (said || !&pageindex || !pageindex || !len) return;
+	if (pageindex[PAGENUM(addr)] || pageindex[PAGENUM((uintptr_t) addr + len - 1)])
+	{
+		said = 1;
+		write_string("liballocs: warning: an indexed mapping was unmapped with the world stopped, "
+			"so its bigalloc is left stale. Fix: Alaska should map it itself (never indexed).\n");
+	}
+}
+
 void brk_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
 void brk_replacement(struct generic_syscall *s, post_handler *post)
 {
 	/* Linux gives us the old value on failure, and the new value on success.
 	 * In other words it always gives us the current sbrk. */
 	void *brk_asked_for = (void*) s->args[0];
+	/* The next brk with the world running brings the brk bigalloc up to date. */
+	if (WORLD_STOPPED_HERE) { post(s, (long) raw_brk(brk_asked_for), 1); return; }
 	/* HMM. Can I do a raw syscall here? It's an out-of-line call, but
 	 * within DSO. So it should not be trapped. Right? */
 	/* The mapping change and its bookkeeping are atomic under the pageindex lock. */
@@ -85,6 +104,11 @@ void mmap_replacement(struct generic_syscall *s, post_handler *post)
 	off_t offset = s->args[5];
 
 	void *caller = GUESS_CALLER(s);
+	if (WORLD_STOPPED_HERE)
+	{
+		post(s, (long) raw_mmap(addr, length, prot, flags, fd, offset), 1);
+		return;
+	}
 	__liballocs_lock();
 	/* Nudge them. */
 	__liballocs_nudge_mmap(&addr, &length, &prot, &flags, 
@@ -112,6 +136,12 @@ void munmap_replacement(struct generic_syscall *s, post_handler *post)
 	/* Unpack the mmap arguments. */
 	void *addr = (void*) s->args[0];
 	size_t length = s->args[1];
+	if (WORLD_STOPPED_HERE)
+	{
+		say_if_indexed(addr, length);
+		post(s, raw_munmap(addr, length), 1);
+		return;
+	}
 	
 	/* Do the call. */
 	__liballocs_lock();
@@ -135,6 +165,13 @@ void mremap_replacement(struct generic_syscall *s, post_handler *post)
 	size_t new_length = s->args[2];
 	int mremap_flags = s->args[3];
 	void *maybe_new_address = (void*) s->args[4];
+	if (WORLD_STOPPED_HERE)
+	{
+		say_if_indexed(old_addr, old_length);
+		post(s, (long) raw_mremap(old_addr, old_length, new_length, mremap_flags,
+			maybe_new_address), 1);
+		return;
+	}
 
 	/* FIXME: share with preload.c */
 	/* We don't have a prot, flags, fd or offset... or possibly even an addr.
