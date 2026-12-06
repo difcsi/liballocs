@@ -307,7 +307,7 @@ static inline struct insert *alaska_lifetime_insert(void *base)
 
 /* Alaska's native refcount+stackscan is the GC; liballocs need only model it as a
  * lifetime policy so the two-policy accounting (manual vs GC) holds. Register one
- * no-op GC policy lazily and reuse its id as the per-object "GC owns this" bit.
+ * no-op GC policy at load (below) and reuse its id as the per-object "GC owns this" bit.
  * The callbacks do nothing -- the native GC performs the real reclamation. */
 static void alaska_gc_noop_cb(const void *target, const void **from) { (void)target; (void)from; }
 static int alaska_gc_policy_id;  /* 0 until registered (0 is the MANUAL id, never a GC id) */
@@ -658,7 +658,12 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
 /* Read once, here: getenv and stdio are not safe with the world stopped. */
 static _Bool alaska_reclaim_debug;
 static void __attribute__((constructor)) alaska_read_reclaim_debug(void)
-{ alaska_reclaim_debug = getenv("RECLAIM_DEBUG") != NULL; }
+{
+	alaska_reclaim_debug = getenv("RECLAIM_DEBUG") != NULL;
+	/* Alaska's policy id first, before any client can fill the table. Taken in
+	 * every process, Alaska or not: other clients have the 2 ids left. */
+	alaska_ensure_gc_policy();
+}
 
 int __liballocs_alaska_manual_pinned(void *base)
 {

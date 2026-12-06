@@ -30,7 +30,8 @@ static struct lifetime_policy __lifetime_policies[LIFETIME_POLICIES];
 
 int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delref)
 {
-	int id = __last_free_lifetime_policy_id++;
+	/* Clients register from any thread: take the id atomically. */
+	unsigned id = __atomic_fetch_add(&__last_free_lifetime_policy_id, 1, __ATOMIC_RELAXED);
 	if (id >= LIFETIME_POLICIES) return -1;
 
 	__lifetime_policies[id] = (struct lifetime_policy)
@@ -44,7 +45,7 @@ int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delre
 		}
 	};
 
-	return id;
+	return (int) id;
 }
 
 /* The leaf allocator for obj, as __liballocs_leaf_allocator_for, except that a
