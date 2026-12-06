@@ -44,6 +44,10 @@ extern void          *alaska_heap_start(void) __attribute__((weak));
 extern unsigned long  alaska_heap_size(void)  __attribute__((weak));
 extern void			 *alaska_handle_for(void *ptr) __attribute__((weak));
 extern unsigned long  alaska_liballocs_insert_reserve(void) __attribute__((weak));
+/* Newer Alaska: its real free, for liballocs to call once no policy holds an
+ * object, and the program's free, which our hfree hands on to. */
+extern int            alaska_liballocs_free(void *backing_base, unsigned long how) __attribute__((weak));
+extern void           alaska_program_free(void *ptr) __attribute__((weak));
 /* liballocs is LD_PRELOADed, so it is relocated at process start -- BEFORE libalaska
  * is dlopened (as a DT_NEEDED of the first Alaska-transformed .so). Its weak
  * undefined references to the alaska_* symbols above therefore bind to 0 at load and
@@ -62,6 +66,8 @@ static void          *(*pf_alaska_translate)(void *);
 static void           (*pf_alaska_hfree_now)(void *);
 static void           *(*pf_alaska_handle_for)(void *);
 static unsigned long  (*pf_alaska_liballocs_insert_reserve)(void);
+static int            (*pf_alaska_liballocs_free)(void *, unsigned long);
+static void           (*pf_alaska_program_free)(void *);
 /* alaska::is_initialized() -- reads a plain volatile bool, so it is safe to call at
  * any moment (even while libalaska is still loading). Called from HERE (the preload)
  * through a fake_dlsym-resolved pointer -- a direct call, NOT libalaska's lazy PLT --
@@ -83,7 +89,7 @@ static void *alaska_lockfree_sym(const char *name)
 
 static void alaska_resolve_syms(void)
 {
-	if (alaska_syms_resolved) return;
+	if (__atomic_load_n(&alaska_syms_resolved, __ATOMIC_ACQUIRE)) return;
 	if (!pf_alaska_object_base)      pf_alaska_object_base      = &alaska_object_base      ? alaska_object_base      : alaska_lockfree_sym("alaska_object_base");
 	if (!pf_alaska_object_size)      pf_alaska_object_size      = &alaska_object_size      ? alaska_object_size      : alaska_lockfree_sym("alaska_object_size");
 	if (!pf_alaska_heap_page_extent) pf_alaska_heap_page_extent = &alaska_heap_page_extent ? alaska_heap_page_extent : alaska_lockfree_sym("alaska_heap_page_extent");
@@ -93,11 +99,13 @@ static void alaska_resolve_syms(void)
 	if (!pf_alaska_hfree_now)        pf_alaska_hfree_now        = &alaska_hfree_now         ? alaska_hfree_now         : alaska_lockfree_sym("alaska_hfree_now");
 	if (!pf_alaska_handle_for)        pf_alaska_handle_for        = &alaska_handle_for         ? alaska_handle_for         : alaska_lockfree_sym("alaska_handle_for");
 	if (!pf_alaska_liballocs_insert_reserve) pf_alaska_liballocs_insert_reserve = &alaska_liballocs_insert_reserve ? alaska_liballocs_insert_reserve : alaska_lockfree_sym("alaska_liballocs_insert_reserve");
+	if (!pf_alaska_liballocs_free)   pf_alaska_liballocs_free   = &alaska_liballocs_free   ? alaska_liballocs_free   : alaska_lockfree_sym("alaska_liballocs_free");
+	if (!pf_alaska_program_free)     pf_alaska_program_free     = &alaska_program_free     ? alaska_program_free     : alaska_lockfree_sym("alaska_program_free");
 	if (!pf_alaska_is_initialized)   pf_alaska_is_initialized   = alaska_lockfree_sym("_ZN6alaska14is_initializedEv"); // HACK
 	/* Latch only once the symbols the query path needs are in hand. */
 	if (pf_alaska_object_base && pf_alaska_object_size && pf_alaska_heap_page_extent
 			&& pf_alaska_is_initialized)
-		alaska_syms_resolved = 1;
+		__atomic_store_n(&alaska_syms_resolved, 1, __ATOMIC_RELEASE);
 }
 
 /* Identify the Alaska runtime by its exported-symbol contract rather than its SO
@@ -277,10 +285,8 @@ void __alaska_allocator_record_object(void *base, const void *site, unsigned lon
 	pthread_mutex_unlock(&alaska_site_lock);
 }
 
-void __alaska_allocator_forget_object(void *base)
+static void alaska_site_forget_key(void *key)
 {
-	if (!base) return;
-	void *key = alaska_object_key(base);
 	pthread_mutex_lock(&alaska_site_lock);
 	unsigned h = alaska_site_hash(key);
 	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
@@ -296,6 +302,34 @@ void __alaska_allocator_forget_object(void *base)
 		}
 	}
 	pthread_mutex_unlock(&alaska_site_lock);
+}
+
+void __alaska_allocator_forget_object(void *base)
+{
+	if (base) alaska_site_forget_key(alaska_object_key(base));
+}
+
+/* The same with the world stopped (Alaska's barrier), where the lock may be
+ * held by a stopped thread: lock-free. A stopped thread that was writing the
+ * table was writing some other object's slot (this one's key is live, so no
+ * record of it is being made). A rebuild stopped halfway may have copied the
+ * slot already; the record then stays, unused, until the key is recorded again. */
+static void alaska_site_forget_key_stopped(void *key)
+{
+	unsigned h = alaska_site_hash(key);
+	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
+	{
+		struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
+		void *k = alaska_site_key(e);
+		if (k == NULL) break;
+		if (k == key)
+		{
+			if (__atomic_compare_exchange_n(&e->key, &k, ALASKA_SITE_TOMBSTONE, 0,
+					__ATOMIC_RELAXED, __ATOMIC_RELAXED))
+				__atomic_fetch_add(&alaska_site_tombstones, 1, __ATOMIC_RELAXED);
+			break;
+		}
+	}
 }
 
 /* Look up the object at base; on hit fill *out_site/*out_size and return 1,
@@ -432,9 +466,20 @@ static _Bool alaska_is_huge_base(void *base)
 	return b < start || b >= start + pf_alaska_heap_size();
 }
 
-void __liballocs_notify_alaska_free(void *backing_base)
+/* How Alaska is asked to free (alaska_liballocs_free), and how it lets go
+ * (__liballocs_alaska_release). */
+#define ALASKA_REL_IF_LAST  1ul  /* GC: only if Alaska's policy is the last one */
+#define ALASKA_REL_BARRIER  2ul  /* Alaska's barrier thread, the world stopped */
+#define ALASKA_REL_NO_DEC   4ul  /* a cycle member: its out-edges are gone already */
+#define ALASKA_REL_PROGRAM  8ul  /* the program's free */
+
+/* Forget the object keyed `key` at `base`: its record and, for a huge object, our
+ * bigalloc over it. With the world stopped no lock may be taken, and only
+ * handles are freed there, which have no bigalloc of their own. */
+static void alaska_drop_object(void *base, void *key, unsigned long how)
 {
-	__alaska_allocator_forget_object(backing_base);
+	if (how & ALASKA_REL_BARRIER) { alaska_site_forget_key_stopped(key); return; }
+	alaska_site_forget_key(key);
 	/* A huge object's backing mmap is handed back to the OS by Alaska right after
 	 * this call (hfree -> huge_allocator.free -> munmap). The bigalloc we lazily
 	 * claimed over that region (see __alaska_allocator_notify_unindexed_address)
@@ -443,12 +488,44 @@ void __liballocs_notify_alaska_free(void *backing_base)
 	 * -- so it would dangle over an address the kernel may reissue to an unrelated
 	 * mapping. Delete it here. Sized-heap pages are deliberately left claimed: that
 	 * reservation is permanent and its pages are recycled within Alaska. */
-	if (alaska_is_huge_base(backing_base))
+	if (alaska_is_huge_base(base))
 	{
 		struct big_allocation *b =
-			__lookup_bigalloc_from_root(backing_base, &__alaska_heap_allocator, NULL);
+			__lookup_bigalloc_from_root(base, &__alaska_heap_allocator, NULL);
 		if (b) __liballocs_delete_bigalloc_at(b->begin, &__alaska_heap_allocator);
 	}
+}
+
+void __liballocs_notify_alaska_free(void *backing_base)
+{
+	if (backing_base) alaska_drop_object(backing_base, alaska_object_key(backing_base), 0);
+}
+
+/* No policy holds the object at `base` any more: forget it and have Alaska free
+ * it. Forgotten first, while the object still leads to its key and nothing new
+ * can be at its address. Alaska may refuse (a handle referenced again): then its
+ * record is put back, and the caller re-attaches Alaska's policy. */
+static int alaska_hand_over(void *base, unsigned long how)
+{
+	void *key = alaska_object_key(base);
+	const void *site = NULL;
+	unsigned long size = 0;
+	_Bool had = !(how & ALASKA_REL_BARRIER) && alaska_lookup_object(base, &site, &size);
+	alaska_drop_object(base, key, how);
+	if (pf_alaska_liballocs_free(base, how) == 1) return 1;
+	if (had) __alaska_allocator_record_object(base, site, size);
+	return 0;
+}
+
+/* An Alaska runtime without alaska_liballocs_free: our old behaviour, said once. */
+static void alaska_warn_old_runtime(void)
+{
+	static int said;
+	if (__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED)) return;
+	debug_printf(0, "liballocs: this Alaska runtime has no alaska_liballocs_free: free() of an "
+		"Alaska object only detaches the manual policy and frees nothing while liballocs is "
+		"loaded (memory grows). Fix: rebuild Alaska from a version with the liballocs release "
+		"hand-off.\n");
 }
 
 /* ------------------------------------------------------------------------- */
@@ -553,22 +630,26 @@ static unsigned long get_size(void *obj)
 // NOT to be confused with hfree
 static void alaska_free(struct allocated_chunk *start)
 {
+	alaska_resolve_syms();
+	/* A client's detach took the last policy: Alaska frees it, or refuses and
+	 * takes it back. */
+	if (pf_alaska_liballocs_free)
+	{
+		if (alaska_hand_over(start, 0)) return;
+#ifdef LIFETIME_POLICIES
+		struct insert *ins = alaska_lifetime_insert(start);
+		int gcid = __atomic_load_n(&alaska_gc_policy_id, __ATOMIC_ACQUIRE);
+		if (ins && gcid) lifetime_policies_set(ins, LIFETIME_POLICY_FLAG(gcid));
+#endif
+		return;
+	}
+	alaska_warn_old_runtime();
 	if(pf_alaska_translate && pf_alaska_hfree_now) {
 		if (alaska_is_huge_base(start)) {
 			pf_alaska_hfree_now(start);
 		} else {
-			/**
-			 * The Alaska allocator's free on handles is a no-op.
-			 * Start here is a raw backing pointer base, not a handle. Hfree needs to be called on a handle to work.
-			 * 
-			 * We would have to search the handle table, which is too expensive (and not exposed to us). Instead,
-			 * we choose to live with some garbage temporarily.
-			 * 
-			 * Instead of calling hfree directly, we rely on the Alaska garbage collector to call it for us.
-			 * Whenever Alaska thinks an object is unreachable, it will call hfree on the handle, ignoring lifetime policy flags.
-			 * We then hijack it's hfree call (beloww), and unly actually dispatch to the real hfree if the object has no lp flags
-			 */
-			
+			/* An older Alaska cannot be asked to free a handle by its backing base:
+			 * its GC frees it (and our hfree does not). */
 			if(5 <= __liballocs_debug_level) {
 				void *handle = pf_alaska_handle_for ? pf_alaska_handle_for(start) : NULL;
 				debug_printf(5, "alaska_free called for handle %p -> %p\n", (void *) handle, (void *) start);
@@ -633,19 +714,21 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
 	if (!pf_alaska_is_initialized || !pf_alaska_is_initialized()) return 0;
 
 	/* liballocs calls us for EVERY unindexed mmap -- library segments, the Python
-	 * heap, anything. Only addresses inside Alaska's reserved sized heap are ours;
-	 * gate on that range up front. This both (a) avoids page_extent's huge-object
-	 * path, which is not robust to arbitrary non-Alaska addresses (it crashed on a
-	 * library mapping), and (b) covers the still-initialising window: heap_start() is
-	 * is_initialized()-gated, returning NULL until the heap is reserved. (Huge Alaska
-	 * objects, which live outside the sized heap, are not claimed here -- acceptable:
-	 * they are rare and simply fall back to "unknown storage".) */
+	 * heap, anything. Addresses inside Alaska's reserved sized heap are ours. So,
+	 * with a newer Alaska (it has alaska_liballocs_free), are its raw objects: they
+	 * live outside the heap, and their policies need a claim as much as a handle's
+	 * do. An older Alaska's page_extent is not robust to arbitrary non-Alaska
+	 * addresses (it crashed on a library mapping): there only the heap is asked
+	 * about, and huge objects fall back to "unknown storage". heap_start() is
+	 * is_initialized()-gated, returning NULL until the heap is reserved, which
+	 * covers the still-initialising window. */
+	_Bool in_heap;
 	{
 		void *hs = pf_alaska_heap_start ? pf_alaska_heap_start() : NULL;
 		unsigned long hz = pf_alaska_heap_size ? pf_alaska_heap_size() : 0;
-		if (!hs || (uintptr_t) ptr < (uintptr_t) hs
-				|| (uintptr_t) ptr >= (uintptr_t) hs + hz)
-			return 0;
+		if (!hs) return 0;
+		in_heap = (uintptr_t) ptr >= (uintptr_t) hs && (uintptr_t) ptr < (uintptr_t) hs + hz;
+		if (!in_heap && !pf_alaska_liballocs_free) return 0;
 	}
 	/* Don't recurse: a nested query raised while we are already talking to
 	 * Alaska (e.g. Alaska allocating page-table nodes) -- or while we create the
@@ -660,10 +743,12 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
 	if (pf_alaska_heap_page_extent((void *) ptr, &page_base, &page_size))
 	{
 		/* Newer Alaska's pages are 64 KiB: claimed one by one, they use up
-		 * NBIGALLOCS after 2 GiB. Claim the whole granule around the page. */
+		 * NBIGALLOCS after 2 GiB. Claim the whole granule around the page. A raw
+		 * object's run or mapping is claimed as it is; its bigalloc goes when it
+		 * is freed (alaska_drop_object). */
 		unsigned long hz = pf_alaska_heap_size();
 		unsigned long g = alaska_claim_granule(hz);
-		if (page_size < g)
+		if (in_heap && page_size < g)
 		{
 			uintptr_t hs = (uintptr_t) pf_alaska_heap_start();
 			uintptr_t he = hs + hz;
@@ -719,16 +804,74 @@ int __liballocs_alaska_manual_pinned(void *base)
 		debug_printf(0, "[pin?] base=%p ins=%p lp=%02x\n",
 			base, (void*) ins, (unsigned) ins->common.lifetime_policies);
 	}
-	return (ins->common.lifetime_policies & MANUAL_DEALLOCATION_FLAG) != 0;
+	return (lifetime_policies_load(ins) & MANUAL_DEALLOCATION_FLAG) != 0;
 }
 
-/* Hijack hfree: for a handle, detach the manual policy; Alaska's GC frees it.
- * FIXME: raw (non-handle) objects are left allocated: no GC frees them, and we
- * can't tell whether a proxy still holds one, so freeing would risk use-after-free. */
+/* Does a policy other than Alaska's hold the object at `base`? For the cycle
+ * collector, with the world stopped: it reads the insert only. */
+int __liballocs_alaska_held_by_others(void *base)
+{
+	struct insert *ins = alaska_lifetime_insert(base);
+	if (!ins) return 0;
+	int gcid = __atomic_load_n(&alaska_gc_policy_id, __ATOMIC_ACQUIRE);
+	return (lifetime_policies_load(ins) & ~(unsigned) LIFETIME_POLICY_FLAG(gcid)) != 0;
+}
+
+/* Alaska lets go of the object at `base`: its policy is detached, and if that
+ * was the last one, liballocs forgets the object and has Alaska free it (the
+ * same as a client's last detach). Returns 1 freed, 0 still held (with
+ * ALASKA_REL_IF_LAST Alaska's policy stays attached), -1 not ours to say: no
+ * policy id or no room for the insert (then we forget the object, and the caller
+ * frees it itself), or no object of Alaska's at `base`.
+ * With ALASKA_REL_BARRIER the world is stopped: lock-free, no malloc, no stdio. */
+int __liballocs_alaska_release(void *base, unsigned long how)
+{
+	alaska_resolve_syms();
+	int gcid = __atomic_load_n(&alaska_gc_policy_id, __ATOMIC_ACQUIRE);
+	if (!gcid || !pf_alaska_liballocs_free || !__alaska_allocator_hosts_insert())
+	{
+		static int said;
+		if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED) && pf_alaska_liballocs_free)
+			debug_printf(0, "liballocs: Alaska objects carry no lifetime policies here (%s), so "
+				"Alaska frees them without asking. Fix: build Alaska with "
+				"ALASKA_LIBALLOCS_INSERT_RESERVE=8, or let fewer clients register policies.\n",
+				gcid ? "Alaska leaves no room for the insert" : "no policy id was left for Alaska");
+		alaska_drop_object(base, alaska_object_key(base), how);
+		return -1;
+	}
+	struct insert *ins = alaska_lifetime_insert(base);
+	if (!ins) return -1; /* no object of Alaska's there */
+	unsigned flag = LIFETIME_POLICY_FLAG(gcid);
+	if (how & ALASKA_REL_IF_LAST)
+	{
+		/* Only {Alaska} -> {}: the GC never leaves an object whose policies
+		 * someone else may still detach. */
+		unsigned char *b = lifetime_policies_byte(ins);
+		unsigned char old = __atomic_load_n(b, __ATOMIC_ACQUIRE);
+		do if ((unsigned) (old >> 4) != flag) return 0;
+		while (!__atomic_compare_exchange_n(b, &old, old & 0x0f, 0,
+				__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+	}
+	/* Not ours (freed twice), or another policy holds it: that one's last
+	 * detach frees it. */
+	else if (lifetime_policies_clear(ins, flag) != flag) return 0;
+	if (alaska_hand_over(base, how)) return 1;
+	lifetime_policies_set(ins, flag);
+	return 0;
+}
+
+/* Hijack hfree. A newer Alaska decides: alaska_program_free lets go of the
+ * object as the program's, and we free it once no policy holds it. An older one
+ * has only our old way: for a handle, detach the manual policy; Alaska's GC
+ * frees it. FIXME: there raw (non-handle) objects are left allocated: no GC
+ * frees them, and we can't tell whether a proxy still holds one, so freeing
+ * would risk use-after-free. */
 static void alaska_hijacked_hfree(void *ptr)
 {
 	if (!ptr) return;
 	alaska_resolve_syms();
+	if (pf_alaska_program_free) { pf_alaska_program_free(ptr); return; }
+	alaska_warn_old_runtime();
 	if (pf_alaska_translate)
 	{
 		void *base = pf_alaska_translate(ptr);
