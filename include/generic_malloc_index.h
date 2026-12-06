@@ -198,10 +198,17 @@ struct big_allocation *arena_for_userptr(struct allocator *a, void *userptr)
 	 * What about a fresh arena? How does its suballocator get set up? */
 	if (!b)
 	{
-		b = __lookup_deepest_bigalloc(userptr);
-		assert(!b->suballocator);
-		b->suballocator = a;
-		ensure_arena_has_info(b);
+		/* Another thread may be doing this too: recheck under the lock. */
+		__liballocs_lock();
+		b = __lookup_bigalloc_from_root_by_suballocator(userptr, a, NULL);
+		if (!b)
+		{
+			b = __lookup_deepest_bigalloc(userptr);
+			assert(!b->suballocator);
+			b->suballocator = a;
+			ensure_arena_has_info(b);
+		}
+		__liballocs_unlock();
 	}
 	return b;
 }
@@ -271,10 +278,14 @@ static inline struct arena_bitmap_info *ensure_arena_info_for_userptr(
 
 static inline struct arena_bitmap_info *ensure_arena_has_info(struct big_allocation *arena)
 {
-	if (__builtin_expect(!arena->suballocator_private, 0))
+	if (__builtin_expect(!__atomic_load_n(&arena->suballocator_private, __ATOMIC_ACQUIRE), 0))
 	{
+		/* Another thread may be doing this too: recheck under the lock,
+		 * and publish the info only once it is initialized. */
+		__liballocs_lock();
+		if (arena->suballocator_private) { __liballocs_unlock(); return arena->suballocator_private; }
 		struct arena_bitmap_info *info;
-		arena->suballocator_private = info = __liballocs_private_malloc(sizeof (*info));
+		info = __liballocs_private_malloc(sizeof (*info));
 		arena->suballocator_private_free = __liballocs_free_arena_bitmap_and_info;
 		info->nwords = 0;
 		info->bitmap = NULL;
@@ -295,6 +306,8 @@ static inline struct arena_bitmap_info *ensure_arena_has_info(struct big_allocat
 		 * Why? It's because there is one bit in the bitmap for every MALLOC_ALIGN bytes
 		 * in the arena. So the number of bytes covered by one bitmap word is the product
 		 * of the two and is the unit of alignment for our region of coverage. */
+		__atomic_store_n(&arena->suballocator_private, info, __ATOMIC_RELEASE);
+		__liballocs_unlock();
 	}
 	return arena->suballocator_private;
 }
@@ -320,10 +333,20 @@ static inline void ensure_has_bitmap_to(struct allocator *a,
 		/ (MALLOC_ALIGN * BITMAP_WORD_NBITS);
 	if (__builtin_expect(info->nwords < total_words, 0))
 	{
+		unsigned long old_nwords = info->nwords;
+#ifndef NO_BIGALLOCS
+		/* __generic_malloc_arena_lost_range mustn't touch a bitmap that is moving. */
+		__liballocs_lock();
+		info->nwords = 0;
+#endif
 		info->bitmap = __liballocs_private_realloc(info->bitmap,
 			total_words * sizeof (bitmap_word_t));
 		if (!info->bitmap) abort();
-		bzero(info->bitmap + info->nwords, (total_words - info->nwords) * sizeof (bitmap_word_t));
+#ifndef NO_BIGALLOCS
+		info->nwords = old_nwords;
+		__liballocs_unlock();
+#endif
+		bzero(info->bitmap + old_nwords, (total_words - old_nwords) * sizeof (bitmap_word_t));
 		info->nwords = total_words;
 	}
 }
@@ -589,6 +612,11 @@ struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
 	unsigned long found_bitidx;
 
 	if (!info) return NULL;
+	/* The bitmap may be reallocated by an insert on another thread. */
+#ifndef NO_PTHREADS
+	int lock_ret = pthread_mutex_lock(&info->mutex);
+	assert(lock_ret == 0);
+#endif
 
 	start_idx = ((uintptr_t) mem - (uintptr_t) info->bitmap_base_addr) / MALLOC_ALIGN;
 	/* OPTIMISATION: exploit the maximum object size,
@@ -626,6 +654,10 @@ struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
 		if (out_object_size) *out_object_size = usersize(object_start, sizefn);
 	}
 	assert(!found_ins || INSERT_DESCRIBES_OBJECT(found_ins));
+#ifndef NO_PTHREADS
+	lock_ret = pthread_mutex_unlock(&info->mutex);
+	assert(lock_ret == 0);
+#endif
 	return found_ins;
 }
 
