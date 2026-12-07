@@ -3,6 +3,9 @@
 import argparse, json, os, statistics, sys
 
 LABELS = ("base", "cil", "allocs")
+# rss is checked only where base peak rss is at least this: a few MB of liballocs start-up
+# memory move a small footprint by far more than any threshold
+RSS_FLOOR_KB = 65536
 
 def load(path):
     recs = []
@@ -42,6 +45,10 @@ def overheads(r, b):
     return (tratio(r, b, "allocs", "base"),
             ratio(res(r, b, "allocs").get("rss_kb"), res(r, b, "base").get("rss_kb")))
 
+def small(r, b, floor):
+    k = res(r, b, "base").get("rss_kb")
+    return isinstance(k, (int, float)) and k < floor
+
 def x(v):
     return "–" if v is None else "%.2fx" % v
 
@@ -62,6 +69,7 @@ def main(argv=None):
     ap.add_argument("--window", type=int, default=5)
     ap.add_argument("--alert", action="store_true")
     ap.add_argument("--summary")
+    ap.add_argument("--rss-floor-kb", type=int, default=RSS_FLOOR_KB)
     a = ap.parse_args(argv)
 
     try:
@@ -102,7 +110,8 @@ def main(argv=None):
         mm = statistics.median(bm) if bm else None
         if not warming and mt is not None and t is not None and t > mt * (1 + a.threshold):
             red.append("%s: time regression %s vs baseline %s" % (b, x(t), x(mt)))
-        if not warming and mm is not None and m is not None and m > mm * (1 + a.threshold):
+        sm = m is not None and small(new, b, a.rss_floor_kb)
+        if not warming and not sm and mm is not None and m is not None and m > mm * (1 + a.threshold):
             red.append("%s: rss regression %s vs baseline %s" % (b, x(m), x(mm)))
         if prev is not None and not run_failed(new) and all_ok(prev, b) and not all_ok(new, b):
             red.append("%s: newly broken" % b)
@@ -111,7 +120,8 @@ def main(argv=None):
                for l in LABELS if res(new, b, l).get("status") != "ok"]
         rows.append("| %s | %s | %s | %s | %s | %s | %s | %s |" % (
             b, x(tratio(new, b, "cil", "base")), x(tratio(new, b, "allocs", "cil")),
-            x(t), x(m), ", ".join(bad) or "ok", pct(t, mt), pct(m, mm)))
+            x(t), x(m), ", ".join(bad) or "ok", pct(t, mt),
+            "not checked (small)" if sm else pct(m, mm)))
 
     out = ["**repo** %s · **ref** %s · **commit** %s · **date** %s · **setting** %s · **core** %s · **loadavg** %s"
            % (new.get("repo"), new.get("ref"), str(new.get("commit"))[:7], new.get("date"),

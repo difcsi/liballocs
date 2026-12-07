@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Spread of the allocs/base overheads over repeated runs of one commit, and the threshold it gives.
 
-usage: spread.py HISTORY [--markdown]
+usage: spread.py HISTORY [--markdown] [--rss-floor-kb N]
 
 Uses the `ci` records whose tree built and whose harness run finished; they must all be of
 one commit and one harness. Prints per benchmark the runs with an overhead (all three labels
 ok, as in check.py) and the spread (max/min - 1) of the time and RSS overheads over them,
 then, as the last line, "threshold: T" with T = max(0.05, 2 x the largest spread), rounded up
-to a whole percent. Exit 0; 1 with fewer than 5 runs (T is provisional); 2 on no usable runs,
+to a whole percent. A benchmark whose median base RSS is under N kB (default 65536, 0 = none;
+check.py leaves its RSS out) keeps its RSS spread, marked not checked, but it does not count. Exit 0; 1 with fewer than 5 runs (T is provisional); 2 on no usable runs,
 no benchmark with 2 runs, or mixed commits or harnesses.
 """
 import argparse, math, statistics, sys
-from check import load, overheads, run_failed
+from check import RSS_FLOOR_KB, load, overheads, res, run_failed
 
 MIN_RUNS = 5
 
@@ -29,6 +30,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("history")
     ap.add_argument("--markdown", action="store_true")
+    ap.add_argument("--rss-floor-kb", type=int, default=RSS_FLOOR_KB)
     a = ap.parse_args(argv)
 
     try:
@@ -64,9 +66,12 @@ def main(argv=None):
             st = sm = None
         else:
             st, sm = spr(ts), spr(ms)
+        ks = [k for k in (res(r, b, "base").get("rss_kb") for r in use)
+              if isinstance(k, (int, float))]
+        small = bool(ks) and statistics.median(ks) < a.rss_floor_kb
         if st is not None:
-            largest[b] = max(st, sm)
-        rows.append((b, str(len(ts)), p(st), p(sm)))
+            largest[b] = st if small else max(st, sm)
+        rows.append((b, str(len(ts)), p(st), p(sm) + (", not checked (small)" if small else "")))
 
     head = ("benchmark", "runs", "time spread", "RSS spread")
     if a.markdown:
