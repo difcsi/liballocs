@@ -379,7 +379,8 @@ static void install_lazy_pageindex_handler(void)
 	}
 }
 
-extern unsigned long long __systrap_unblockable_signals __attribute__((weak));
+extern unsigned long long __systrap_unblockable_signals __attribute__((weak,visibility("hidden")));
+void __systrap_add_unblockable(unsigned long long bits) __attribute__((weak,visibility("hidden")));
 __attribute__((constructor(101),visibility("hidden")))
 void __pageindex_init(void)
 {
@@ -442,10 +443,15 @@ void __pageindex_init(void)
 
 			close(fd);
 			install_lazy_pageindex_handler();
-			/* Any first touch can fault, so the program may never block SIGBUS. */
-			if (&__systrap_unblockable_signals) __systrap_unblockable_signals |= 1ull << (the_signal - 1);
-			sigset_t s; sigemptyset(&s); sigaddset(&s, the_signal);
-			sigprocmask(SIG_UNBLOCK, &s, NULL);
+			/* Any first touch can fault, so the program may never block SIGBUS:
+			 * libsystrap also clears it from actions installed before us. */
+			if (&__systrap_add_unblockable) __systrap_add_unblockable(1ull << (the_signal - 1));
+			else
+			{
+				if (&__systrap_unblockable_signals) __systrap_unblockable_signals |= 1ull << (the_signal - 1);
+				sigset_t s; sigemptyset(&s); sigaddset(&s, the_signal);
+				sigprocmask(SIG_UNBLOCK, &s, NULL);
+			}
 			debug_printf(3, "pageindex at %p (to be mapped lazily)\n", pageindex);
 		}
 		create_private_nommap_malloc_heap();
