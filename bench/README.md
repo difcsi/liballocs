@@ -275,7 +275,7 @@ below) are not.
 
 `check.py` decides whether the job is red and writes its table to the job
 summary. The job runs it with `--alert` and `--threshold $BENCH_THRESHOLD`
-(0.05 until calibrated, see "Calibration"); an unreadable or empty history is
+(0.08, see "Calibration"); an unreadable or empty history is
 red too. The steps after it (export, publishing request, clean-up) run either
 way.
 
@@ -288,7 +288,9 @@ records whose tree built and whose harness run finished:
   and not now (or missing from the run). An unfinished run is not checked for
   newly broken benchmarks.
 - red once there is a baseline: `allocs/base` time or RSS above the
-  baseline's median times 1 + T. T (`--threshold`) is set by calibration, see
+  baseline's median times 1 + T; RSS only where the new run's `base` peak RSS
+  is at least 64 MB (`--rss-floor-kb`, default 65536; the table says
+  `not checked (small)` where it is left out). T (`--threshold`) is set by calibration, see
   below. The baseline is the last 5 (`--window`) of those records with the
   same `harness` as the new one (records without `harness` form their own
   group); per benchmark a record counts only where all three labels are ok.
@@ -337,9 +339,8 @@ fix for toolsub's `make -j` race, hence the job's build retry.
 
 T = max(0.05, 2 × the largest spread), rounded up to a whole percent, where
 a spread is max/min − 1 of one benchmark's `allocs/base` time or RSS overhead
-over repeated runs of one commit on a quiet machine. Until ten such runs
-exist T is provisional at 5 % (the rule's floor), set in one place: the
-workflow's `BENCH_THRESHOLD`. The procedure is ten runs; `spread.py` prints
+over repeated runs of one commit on a quiet machine. T is set in one place:
+the workflow's `BENCH_THRESHOLD`. The procedure is ten runs; `spread.py` prints
 a T from 5 usable runs on, and below 5 marks it `provisional` and exits 1.
 
 To calibrate (keep the workflow from running meanwhile, see "Running a paper
@@ -368,9 +369,11 @@ measurement"):
    time and RSS spread, then `threshold: 0.NN` as the last line. It uses only
    `ci` records whose tree built and whose harness run finished, refuses
    (exit 2) records of more than one commit or harness, and with fewer than 5
-   runs marks T `provisional` and exits 1. A benchmark far noisier than the
-   rest is named: consider leaving it out of the red check rather than
-   raising T for all;
+   runs marks T `provisional` and exits 1. A benchmark whose median `base`
+   RSS is under the floor (`--rss-floor-kb`, as in `check.py`) keeps its RSS
+   spread, marked `not checked (small)`, but it takes no part in T. A
+   benchmark far noisier than the rest is named: consider leaving it out of
+   the red check rather than raising T for all;
 3. put the printed threshold into `BENCH_THRESHOLD` in
    `.github/workflows/bench.yml`, and paste the table at the end of this
    section with the date and the commit.
@@ -379,6 +382,35 @@ Only benchmarks with all three labels ok get an overhead, a spread and a
 time or RSS check. The weekly job measures the upstream tree, where today
 only 519.lbm_r is ok under `allocs` (see the first run above), so only it is
 checked for regressions until more of them build and run under `allocs`.
+
+Calibrated 2026-12-07: ten `ci` runs of one commit on a quiet machine (load
+about 1 throughout), 2026-12-06 19:00 to 2026-12-07 01:39 UTC. The tree
+measured was this fork's master with all its open fix branches applied (local
+commit 8b2646e), because on master alone only one benchmark runs under
+`allocs`; harness `6abae3b85749df691ed8ed7768de7ecccd34d049+2026-12-04T18:54:40Z`.
+With the rule above the largest counted spread is 519.lbm_r's time, 4.0 %, so
+T = 8 %. The spreads are estimates from our own runs:
+
+| benchmark | runs | time spread | RSS spread |
+|---|---|---|---|
+| 500.perlbench_r | 5 | 1.4% | 3.6% |
+| 502.gcc_r | 0 | not measured | not measured |
+| 505.mcf_r | 10 | 1.6% | 0.9% |
+| 519.lbm_r | 10 | 4.0% | 1.4% |
+| 525.x264_r | 10 | 0.5% | 3.7% |
+| 538.imagick_r | 10 | 3.2% | 17.8%, not checked (small) |
+| 544.nab_r | 10 | 0.4% | 22.3%, not checked (small) |
+| 557.xz_r | 10 | 1.2% | 0.7% |
+
+538.imagick_r and 544.nab_r have a base peak RSS of only 17-18 MB; under
+`allocs` theirs is 29-38 MB and moves by a few MB from run to run (liballocs'
+own start-up memory), a large fraction of a small number, so their RSS
+spreads would have set T at 45 %. Rather than raise T for all, RSS is checked
+only where the base peak RSS is at least 64 MB; their time is still checked,
+and their time spreads are among the smallest. 502.gcc_r in every run and
+500.perlbench_r in half of them did not complete under `allocs` at the train
+size, so they have no or fewer measurements. Calibrate again when those are
+fixed or the fix branches are merged.
 
 ## Running a paper measurement
 

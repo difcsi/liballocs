@@ -53,7 +53,7 @@ jobs:
       HISTORY: /bench/results/liballocs.jsonl
       BENCH_CACHE: /bench/cache     # run.sh's build cache (~/opt/liballocs-bench/cache on the host)
       BENCH_CACHE_LABELS: base cil  # an allocs build is never reused here: its key changes every run
-      BENCH_THRESHOLD: "0.05"       # provisional until calibrated: max(0.05, 2 x largest spread), see bench/spread.py
+      BENCH_THRESHOLD: "0.08"       # calibrated 2026-12-07: bench/spread.py over ten ci runs of one commit, see bench/README.md
     steps:
       - name: Checkout bench scripts
         uses: actions/checkout@v4
