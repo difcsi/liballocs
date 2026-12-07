@@ -399,6 +399,13 @@ time or RSS check. The weekly job measures the upstream tree, where today
 only 519.lbm_r is ok under `allocs` (see the first run above), so only it is
 checked for regressions until more of them build and run under `allocs`.
 
+Caveat, found afterwards: the ten runs below were taken on a tree whose
+`lib/outdir` pointed at the debug build (see "Running"), so the `allocs`
+label ran the -O0, assertions-on runtime. The spreads, and the 8 % derived
+from them, are of the debug runtime; the calibration is to be repeated on an
+optimised build. Until then 8 % stays in force as a working value. The table
+is what was measured.
+
 Calibrated 2026-12-07: ten `ci` runs of one commit on a quiet machine (load
 about 1 throughout), 2026-12-06 19:00 to 2026-12-07 01:39 UTC. The tree
 measured was this fork's master with all its open fix branches applied (local
@@ -425,8 +432,11 @@ spreads would have set T at 45 %. Rather than raise T for all, RSS is checked
 only where the base peak RSS is at least 64 MB; their time is still checked,
 and their time spreads are among the smallest. 502.gcc_r in every run and
 500.perlbench_r in half of them did not complete under `allocs` at the train
-size, so they have no or fewer measurements. Calibrate again when those are
-fixed or the fix branches are merged.
+size, so they have no or fewer measurements: mostly assertion failures of the
+debug runtime (two fixes are open as pull requests on this fork), plus one
+failure of 502.gcc_r that is not debug-only: it installs its own SIGBUS
+handler, which displaces the runtime's. Calibrate again on an optimised build,
+and when those are fixed or the fix branches are merged.
 
 ## Running a paper measurement
 
