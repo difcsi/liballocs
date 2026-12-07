@@ -22,6 +22,17 @@ e.g. `BENCH_LABELS=base`. Each benchmark command is pinned to core
 `$BENCH_CORE` (default 5; any `taskset -c` list), checked before anything
 runs.
 
+The `allocs` label preloads `<tree>/lib/liballocs_preload.so`, a link
+through `<tree>/lib/outdir`, which points at `../build/opt`, `../build/debug`
+or `../build/test`. If `allocs` is to run and `lib/outdir` is a link to
+anything but an `opt` directory, run.sh refuses at `ci` and `paper` (exit 2,
+before it does anything): the timings and RSS would be of the debug
+(-O0, assertions on) runtime. Fix the tree with
+`ln -sfn ../build/opt <tree>/lib/outdir` or a plain `make` in it; or set
+`BENCH_ALLOW_NONOPT=1` to measure it anyway, with a warning. At `test` it
+only warns (statuses are valid, numbers are not). A tree with no such link
+is not checked.
+
 The output directory is emptied first, so it must be new, empty, or one
 run.sh made (marked by `.bench-out`); anything else is refused. It ends up
 holding:
@@ -50,6 +61,11 @@ In the CI container, with the SPEC tree mounted read-only:
         localhost:5000/liballocs-ci:1 \
         bench/spec/run.sh test $HOME/opt/liballocs-bench/trees/fork-master \
             $HOME/opt/liballocs-bench/scratch/t1 505.mcf_r'
+
+Running the tree's own tests (`make -C tests`, a debug build) repoints its
+`lib/outdir` at `../build/debug` and leaves it there: check
+`readlink <tree>/lib/outdir` before measuring a tree by hand, and
+`ln -sfn ../build/opt <tree>/lib/outdir` after running its tests.
 
 505.mcf_r at `test` size takes about 15 s per label this way; all eight
 benchmarks, three labels, 27 to 37 minutes (most of it building `cil`

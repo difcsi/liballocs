@@ -6,6 +6,8 @@
 # submit.c, which also appends its peak RSS to <out-dir>/rss/rss.txt.
 # With $BENCH_CACHE set, reuses builds kept there (see buildcache.sh), of the
 # labels in $BENCH_CACHE_LABELS (default all three).
+# For allocs, refuses (ci, paper; warns at test) a tree whose lib/outdir links
+# to other than the opt build, unless $BENCH_ALLOW_NONOPT=1.
 # Exits 0 if runcpu produced results, even if some benchmarks failed.
 
 set -e
@@ -37,7 +39,28 @@ for label in $labels; do
             done ;;
         *) echo "run.sh: unknown label $label (base, cil or allocs)" 1>&2; exit 2 ;;
     esac
+    [ "$label" != allocs ] || allocs=1
 done
+# allocs preloads lib/liballocs_preload.so, a link through lib/outdir, which
+# make -C tests repoints at ../build/debug and leaves there
+if [ -n "${allocs:-}" ] && [ -L "$tree/lib/outdir" ]; then
+    target="$(readlink "$tree/lib/outdir")"; kind="${target%/}"; kind="${kind##*/}"
+    if [ "$kind" != opt ]; then
+        what="lib/outdir -> $target, not ../build/opt"
+        fix="run.sh: fix: ln -sfn ../build/opt $tree/lib/outdir, or a plain make in the tree"
+        if [ "$setting" = test ]; then
+            echo "run.sh: warning: $tree: $what: statuses are valid, numbers are not: allocs timings and RSS are of the $kind runtime, not the optimised one" 1>&2
+            echo "$fix" 1>&2
+        elif [ "${BENCH_ALLOW_NONOPT:-}" = 1 ]; then
+            echo "run.sh: warning: $tree: $what: BENCH_ALLOW_NONOPT=1: allocs timings and RSS are of the $kind runtime, not the optimised one" 1>&2
+            echo "$fix" 1>&2
+        else
+            echo "run.sh: refusing $tree: $what: allocs timings and RSS would be of the $kind runtime, not the optimised one" 1>&2
+            echo "$fix; or set BENCH_ALLOW_NONOPT=1 to measure it anyway" 1>&2
+            exit 2
+        fi
+    fi
+fi
 for label in ${BENCH_CACHE_LABELS:-base cil allocs}; do
     case "$label" in
         base|cil|allocs) ;;
