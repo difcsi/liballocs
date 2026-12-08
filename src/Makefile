@@ -460,10 +460,8 @@ clean:
 	rm -r allocators
 	rm -rf unit-tests
 
-.PHONY: install
-install: all
-	${INSTALL} liballocs_preload.so $(srcdir)/liballocs.so liballocs_dummyweaks.so ${libdir}
-	${INSTALL_DATA} liballocs_preload.a liballocs.a ${libdir}
+.PHONY: install uninstall
+install uninstall: ; # done by the top-level Makefile, from lib/
 
 vpath %.h $(srcdir)/%.h
 
