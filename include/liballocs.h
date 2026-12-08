@@ -43,11 +43,6 @@ struct allocator; // instead of allocmeta.h
 	((all) != (as))
 
 /* ** begin added for inline get_alloc_info */
-#ifdef USE_FAKE_LIBUNWIND
-#include "fake-libunwind.h"
-#else
-#include <libunwind.h>
-#endif
 
 #include "vas.h"
 #include "liballocs_cil_inlines.h"

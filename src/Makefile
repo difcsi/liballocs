@@ -181,13 +181,7 @@ CORE_OBJS := cache.o allocsites.o pageindex.o addrlist.o uniqtype-bfs.o \
 ifeq ($(LIBALLOCS_ONE_DSO),)
 CORE_OBJS += $(ALLOCSLD_OBJS)
 endif
-ifneq ($(USE_REAL_LIBUNWIND),)
-LDLIBS += -lunwind -lunwind-`uname -m`
-CFLAGS += -DUSE_REAL_LIBUNWIND
-else
-CORE_OBJS += fake-libunwind.o
 CFLAGS += -fno-omit-frame-pointer
-endif
 NOPRELOAD_OBJS := #uniqtypes.o # never link this into a preload lib! nor include in _preload.a!
  # recall that liballocs.a is only for static-linked client binaries (exe or solib).
  # What should liballocs.a include? E.g. does a client static-linked exe need this
@@ -390,14 +384,7 @@ liballocs_preload.so: $(SYSTRAP_OBJS) $(LIBALLOCS_PRELOAD_A_OBJS) dlmalloc.a
 liballocs_preload.a: $(LIBALLOCS_PRELOAD_A_OBJS)
 liballocs.a: $(LIBALLOCS_A_OBJS)
 
-ifeq ($(USE_FAKE_LIBUNWIND),)
-FAKE_LIBUNWIND_OBJ :=
 LIBUNWIND_LDLIBS := -lunwind -lunwind-$(shell uname -m)
-else
-FAKE_LIBUNWIND_OBJ := fake-libunwind.o
-CFLAGS += -fno-omit-frame-pointer
-LIBUNWIND_LDLIBS :=
-endif
 
 ifeq ($(LIFETIME_POLICIES),)
 LIFETIME_EXT_OBJ :=
