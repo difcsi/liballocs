@@ -6,6 +6,10 @@ LABELS = ("base", "cil", "allocs")
 # rss is checked only where base peak rss is at least this: a few MB of liballocs start-up
 # memory move a small footprint by far more than any threshold
 RSS_FLOOR_KB = 65536
+# the summary is public: SPEC's fair use rule wants estimates marked and the trademark named
+NOTE = ("Ratios from non-reportable runs: SPEC CPU® 2017 estimates, not official SPEC results. "
+        "SPEC® and SPEC CPU® are registered trademarks of the Standard Performance "
+        "Evaluation Corporation; see www.spec.org/cpu2017/.")
 
 def load(path):
     recs = []
@@ -143,6 +147,7 @@ def main(argv=None):
         out.append("FAIL (%d)" % len(red))
     elif not red:
         out.append("no regressions")
+    out += ["", NOTE]
     text = "\n".join(out) + "\n"
     if a.summary:
         with open(a.summary, "a") as f:
