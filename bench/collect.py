@@ -12,6 +12,8 @@ runcpu's CSV leaves a run that failed (RE, VE, ...) as an empty row, so
 each run's error codes are also read from its log, CPU2017.<run>.log.
 harness_run is "failed" with --run-failed (run.sh exited non-zero) or when a
 label left no CSVs: such a record is not a measurement.
+The record goes to stdout only without --append: the job log is public, and
+SPEC's fair use rule forbids unlabelled run times there.
 """
 
 import argparse
@@ -278,7 +280,8 @@ def main():
                 sys.exit("collect.py: short write to " + a.append)
         finally:
             os.close(fd)
-    sys.stdout.write(line)
+    else:
+        sys.stdout.write(line)
 
 
 if __name__ == "__main__":
