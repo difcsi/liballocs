@@ -101,7 +101,7 @@ size_t malloc_or_alloca_usable_size(void *ptr)
 	 * 
 	 */
 	void *sp;
-	 #ifdef UNW_TARGET_X86
+	 #ifdef __i386__
 		__asm__ ("movl %%esp, %0\n" :"=r"(sp));
 	#else // assume X86_64 for now
 		__asm__("movq %%rsp, %0\n" : "=r"(sp));
