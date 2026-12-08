@@ -231,6 +231,7 @@ int unw_get_reg(unw_cursor_t *cursor, int reg, unw_word_t *dest) { return 0; }
 int unw_init_local(unw_cursor_t *cursor, unw_context_t *context) { return 0; }
 int unw_getcontext(unw_context_t *ucp) { return 0; }
 int unw_step(unw_cursor_t *cp) { return 0; }
+int __liballocs_walk_stack(int (*cb)(void *, void *, void *, void *), void *arg) { return 0; }
 
 void __uniqtype_default_follow_ptr(void **p_obj, struct uniqtype **p_t, void *arg)
 { /* no-op */ }
