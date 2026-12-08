@@ -333,7 +333,7 @@ runcpu's console output goes to `~/opt/liballocs-bench/scratch/run.log`, not
 the job log: on a failed run it prints the failing commands' output and
 environment. The job log shows only the exact progress and status lines that
 `spec/logfilter.sh` lets through (runcpu's, and run.sh's own `run.sh: `
-messages). The log is mode 600 and overwritten by the next run; it may contain
+messages), with runcpu's timestamps and elapsed seconds cut off. The log is mode 600 and overwritten by the next run; it may contain
 benchmark output and the job's environment (`run.sh` is started without the
 runner's token variables), so never share, upload or paste it.
 
