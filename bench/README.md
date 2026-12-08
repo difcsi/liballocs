@@ -5,6 +5,14 @@ tree. SPEC itself is not here: it is read from an installed tree
 (`/usr/local/src/spec-cpu2017`, or `$SPEC`), which is never written to.
 All builds, runs and results go to the output directory.
 
+Every figure in this file, the job summary and the dashboard comes from
+non-reportable runs (`test` or `train` size, `-march=native`, one copy): they
+are SPEC CPU® 2017 estimates, not official SPEC results. SPEC® and
+SPEC CPU® are registered trademarks of the Standard Performance Evaluation
+Corporation; see www.spec.org/cpu2017/. Anything published from here says so
+too (SPEC's fair use rule), and the public job log carries no run times:
+`collect.py` prints its record only when not appending to the history.
+
 ## Running
 
     bench/spec/run.sh <ci|paper|test> <liballocs-tree> <out-dir> [benchmark...]
