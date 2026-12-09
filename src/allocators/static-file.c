@@ -214,7 +214,9 @@ struct file_metadata *__static_file_allocator_metadata_by_addr(const void *addr)
 		addr, &__static_file_allocator, NULL);
 	if (!found) return NULL;
 	struct allocs_file_metadata *meta = found->allocator_private;
-	assert(meta);
+	/* librunt's notify_load asks us before it makes the metadata
+	 * that we will attach to the bigalloc we just created. */
+	if (!meta) return NULL;
 	return (struct file_metadata *) &meta->m;
 }
 struct file_metadata *__wrap___runt_files_metadata_by_addr(const void *addr)
