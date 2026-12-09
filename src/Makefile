@@ -3,6 +3,11 @@ LIBALLOCS := $(realpath $(dir $(THIS_MAKEFILE))/..)
 SRCROOT := $(dir $(THIS_MAKEFILE))..
 srcdir := $(SRCROOT)/src
 include $(SRCROOT)/config.mk
+# A plain 'make -C src' (the test build, unit tests) doesn't get this from the
+# top-level make, but alaska.c needs lifetime_policies.o: ask the configured header.
+ifeq ($(LIFETIME_POLICIES),)
+LIFETIME_POLICIES := $(if $(shell grep -s '^\#define LIFETIME_POLICIES' $(SRCROOT)/include/liballocs_config.h),1)
+endif
 
 CFLAGS += -D_FILE_OFFSET_BITS=64
 CFLAGS += -DIN_LIBRUNT_DSO
