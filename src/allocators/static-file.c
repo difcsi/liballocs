@@ -428,6 +428,16 @@ struct file_metadata *__static_file_allocator_notify_load(void *handle, const vo
 	 * before the mmap allocator is fully initialized, so librunt will call
 	 * in here really early to set up the early libs' metadata. */
 	struct link_map *l = (struct link_map *) handle;
+	/* We may know it already: a query from its constructors caught us up
+	 * (see below) before the dlopen wrapper could tell us. */
+	struct big_allocation *known = __lookup_bigalloc_from_root(l->l_ld,
+		&__static_file_allocator, NULL);
+	if (known)
+	{
+		struct allocs_file_metadata *meta = known->allocator_private;
+		if (meta && load_site && !meta->m.load_site) meta->m.load_site = load_site;
+		return meta ? &meta->m : NULL;
+	}
 	debug_printf(1, "liballocs notified of load of object %s\n", l->l_name);
 	/* Look up the mapping sequence for this file. Note that
 	 * although a file is notionally sparse, modern glibc's ld.so
@@ -552,6 +562,37 @@ struct file_metadata *__static_file_allocator_notify_load(void *handle, const vo
 	return &meta->m;
 }
 struct file_metadata *__wrap___runt_files_notify_load(void *handle, const void *load_site) __attribute__((alias("__static_file_allocator_notify_load")));
+
+/* A dlopen()ed object's constructors run inside dlopen, but the dlopen
+ * wrapper tells us about it only once dlopen returns, so their queries
+ * miss. If this thread is in a libdl call, no other can change the link
+ * map, and once it is consistent every object on it is mapped: we can
+ * take the one containing addr now, if we lack it. Other threads wait
+ * for the wrapper. */
+extern __thread _Bool __avoid_libdl_calls; /* librunt's */
+static __thread _Bool catching_up;
+_Bool __liballocs_notify_unknown_static_address(const void *addr)
+{
+	if (!initialized || catching_up || !__avoid_libdl_calls
+			|| _r_debug.r_state != RT_CONSISTENT) return 0;
+	if (__lookup_bigalloc_from_root(addr, &__static_file_allocator, NULL)) return 0;
+	_Bool ret = 0;
+	catching_up = 1;
+	for (struct link_map *l = _r_debug.r_map; l; l = l->l_next)
+	{
+		if (__lookup_bigalloc_from_root(l->l_ld, &__static_file_allocator, NULL)) continue;
+		struct dso_vaddr_bounds bounds = get_dso_vaddr_bounds(l);
+		if (bounds.lowest_mapped_vaddr == (uintptr_t) -1) continue;
+		if ((uintptr_t) addr - (l->l_addr + bounds.lowest_mapped_vaddr)
+				< bounds.limit_vaddr - bounds.lowest_mapped_vaddr)
+		{
+			ret = !!__static_file_allocator_notify_load(l, NULL);
+			break;
+		}
+	}
+	catching_up = 0;
+	return ret;
+}
 
 static void free_file_metadata(void *afm_as_void)
 {
