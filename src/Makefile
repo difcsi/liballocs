@@ -204,9 +204,9 @@ ifneq ($(TEST),)
 # robust enough to init systrap relatively late and not
 # break horribly. So use the real systrap object.
 # SYSTRAP_OBJS := systrap_noop.o
-SYSTRAP_OBJS := systrap.o
+SYSTRAP_OBJS := systrap.o systrap-resume.o
 else
-SYSTRAP_OBJS := systrap.o
+SYSTRAP_OBJS := systrap.o systrap-resume.o
 endif
 DLMALLOC_OBJS := nommap-dlmalloc.o dlmalloc.o dlmalloc-ext.o nommap-dlmalloc-ext.o
 
