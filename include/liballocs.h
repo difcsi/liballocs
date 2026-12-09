@@ -206,6 +206,18 @@ struct liballocs_err *__liballocs_get_alloc_info(const void *obj,
  * allocator_private_uniqtype, and had a meta-complete liballocs, we would
  * be put clients in a good position to use this. */
 
+/* The mmaps, munmaps and mremaps made by the loaded object containing
+ * pc_in_object (e.g. a runtime's own bookkeeping) become invisible to us:
+ * not indexed, and no lock taken. If the object made bigallocs over its own
+ * mappings itself, it must delete them before unmapping. Callable before we
+ * are initialised; call it before the object's first mmap: a mapping made
+ * before the call and unmapped after it leaves a stale bigalloc. Call once per
+ * object; it is not undone on dlclose. The caller is found by return address
+ * and load-address range: a tail call (jmp munmap@plt) counts as the
+ * tail-caller's caller, and code above an excluded object (e.g. JIT code)
+ * counts as that object. */
+void __liballocs_exclude_mmaps_from_object(const void *pc_in_object);
+
 /* Some inlines follow at the bottom. */
 
 /* Public API for l0index / mappings was here. FIXME: why was it public? Presumably

@@ -259,6 +259,7 @@ struct big_allocation *__liballocs_new_bigalloc(const void *ptr, size_t size,
 {
 	return NULL;
 }
+void __liballocs_exclude_mmaps_from_object(const void *pc_in_object) {}
 struct mapping_entry *__liballocs_get_memory_mapping(const void *obj,
 		struct big_allocation **maybe_out_bigalloc)
 {

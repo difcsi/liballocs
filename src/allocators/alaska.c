@@ -97,36 +97,6 @@ static void alaska_resolve_syms(void)
 		alaska_syms_resolved = 1;
 }
 
-/* Identify the Alaska runtime by its exported-symbol contract rather than its SO
- * name. Cache libalaska's link_map (the object defining the Alaska exports) and
- * test a PC by object identity. Robust to renaming/relocation; inert until the
- * runtime is mapped (its dynsym enters the link map the moment it is). Used by the
- * mmap allocator to skip indexing mappings the runtime makes for its own use. */
-static struct link_map *alaska_runtime_lm;   /* NULL until identified */
-
-_Bool __alaska_is_runtime_caller(const void *caller)
-{
-	if (!caller) return 0;
-	if (!alaska_runtime_lm)
-	{
-		alaska_resolve_syms();
-		/* Any resolved Alaska export anchors us inside libalaska's mapping. */
-		void *anchor = (void *) pf_alaska_heap_start;
-		if (!anchor) anchor = (void *) pf_alaska_object_base;
-		if (anchor)
-		{
-			struct link_map *lm = get_highest_loaded_object_below(anchor);
-			/* Require a named shared object: in a (non-default) static link the
-			 * anchor lands in the main exe (empty l_name); don't claim that whole
-			 * mapping as "Alaska". Stays inert in that case, like the old check. */
-			if (lm && lm->l_name && lm->l_name[0]) alaska_runtime_lm = lm;
-		}
-		if (!alaska_runtime_lm) return 0;   /* not resolvable yet */
-	}
-	return get_highest_loaded_object_below(caller) == alaska_runtime_lm;
-}
-
-
 #ifdef LIFETIME_POLICIES
 /* Alaska reserves exactly sizeof(struct insert) trailing bytes per sized object
  * (ALASKA_LIBALLOCS_INSERT_RESERVE in the Alaska build). Keep the two in lockstep. */

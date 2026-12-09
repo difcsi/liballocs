@@ -35,6 +35,9 @@ void __mmap_allocator_notify_mmap(void *ret, void *requested_addr, size_t length
 			__attribute__((weak));
 void __mmap_allocator_notify_mprotect(void *addr, size_t len, int prot)
 			__attribute__((weak));
+_Bool __mmap_allocator_is_excluded_caller(const void *caller) __attribute__((weak,visibility("hidden")));
+void __mmap_allocator_note_excluded_mapping(void *begin, size_t length) __attribute__((weak,visibility("hidden")));
+void __mmap_allocator_forget_excluded_mapping(void *begin, size_t length) __attribute__((weak,visibility("hidden")));
 void __mmap_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
 void __brk_allocator_notify_brk(void *new_curbrk, const void *caller) __attribute__((weak));
 _Bool __liballocs_sigbus_rt_sigaction(const unsigned long *kact, unsigned long *koldact)
@@ -93,6 +96,15 @@ long mmap_replacement(struct generic_syscall *s)
 	off_t offset = s->args[5];
 
 	void *caller = GUESS_CALLER(s);
+	/* Objects that asked not to be seen get a plain mmap, with no lock taken. */
+	if (&__mmap_allocator_is_excluded_caller && __mmap_allocator_is_excluded_caller(caller))
+	{
+		void *ret = raw_mmap(addr, length, prot, flags, fd, offset);
+		if (!MMAP_RETURN_IS_ERROR(ret) && &__mmap_allocator_note_excluded_mapping)
+			__mmap_allocator_note_excluded_mapping(ret, length);
+		resume(s, (long) ret);
+		return (long) ret;
+	}
 	__liballocs_lock();
 	/* Nudge them. */
 	__liballocs_nudge_mmap(&addr, &length, &prot, &flags, 
@@ -121,6 +133,16 @@ long munmap_replacement(struct generic_syscall *s)
 	/* Unpack the mmap arguments. */
 	void *addr = (void*) s->args[0];
 	size_t length = s->args[1];
+	void *caller = GUESS_CALLER(s);
+	/* As for mmap. */
+	if (&__mmap_allocator_is_excluded_caller && __mmap_allocator_is_excluded_caller(caller))
+	{
+		int ret = raw_munmap(addr, length);
+		if (ret == 0 && &__mmap_allocator_forget_excluded_mapping)
+			__mmap_allocator_forget_excluded_mapping(addr, length);
+		resume(s, ret);
+		return ret;
+	}
 	
 	/* Do the call. */
 	__liballocs_lock();
@@ -128,7 +150,7 @@ long munmap_replacement(struct generic_syscall *s)
 	
 	/* If it did something, notify the allocator. */
 	if (ret == 0 && &__mmap_allocator_notify_munmap) __mmap_allocator_notify_munmap(addr, length, 
-		GUESS_CALLER(s));
+		caller);
 	__liballocs_unlock();
 	
 	/* Resume after the trap; libsystrap does the post-handling. */
@@ -145,6 +167,19 @@ long mremap_replacement(struct generic_syscall *s)
 	size_t new_length = s->args[2];
 	int mremap_flags = s->args[3];
 	void *maybe_new_address = (void*) s->args[4];
+	/* As for mmap. */
+	if (&__mmap_allocator_is_excluded_caller && __mmap_allocator_is_excluded_caller(GUESS_CALLER(s)))
+	{
+		void *ret = raw_mremap(old_addr, old_length, new_length, mremap_flags, maybe_new_address);
+		if (!MMAP_RETURN_IS_ERROR(ret) && &__mmap_allocator_note_excluded_mapping)
+		{
+			if (!(mremap_flags & /*MREMAP_DONTUNMAP*/ 4))
+				__mmap_allocator_forget_excluded_mapping(old_addr, old_length);
+			__mmap_allocator_note_excluded_mapping(ret, new_length);
+		}
+		resume(s, (long) ret);
+		return (long) ret;
+	}
 
 	/* FIXME: share with preload.c */
 	/* We don't have a prot, flags, fd or offset... or possibly even an addr.
