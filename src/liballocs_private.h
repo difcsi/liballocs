@@ -114,9 +114,9 @@ extern uintptr_t executable_data_segment_start_addr;
 extern struct big_allocation *brk_mapping_bigalloc;
 
 struct dl_phdr_info; /* for include contexts that lack this */
-long mmap_replacement(struct generic_syscall *s, post_handler *post);
-long munmap_replacement(struct generic_syscall *s, post_handler *post);
-long mremap_replacement(struct generic_syscall *s, post_handler *post);
+long mmap_replacement(struct generic_syscall *s);
+long munmap_replacement(struct generic_syscall *s);
+long mremap_replacement(struct generic_syscall *s);
 void __liballocs_systrap_init(void);
 void __systrap_brk_hack(void);
 
