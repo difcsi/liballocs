@@ -819,10 +819,9 @@ static void do_mmap(void *mapped_addr, void *requested_addr, size_t requested_le
 		prot, flags, filename, fd, (unsigned long long) offset, format_symbolic_address(caller),
 		reason);
 
-	/* Don't index mmaps the Alaska runtime makes for its own use. */
-	if (caller && __alaska_is_runtime_caller(caller))
+	if (__mmap_allocator_is_excluded_caller(caller))
 	{
-		debug_printf(1, "not instrumenting mmap by Alaska runtime (mapped %p, 0x%llx)\n",
+		debug_printf(1, "not instrumenting mmap by excluded object (mapped %p, 0x%llx)\n",
 			mapped_addr, (unsigned long long) requested_length);
 		return;
 	}
@@ -987,12 +986,95 @@ void add_missing_mappings_from_proc(void *executable_end_addr)
 
 	close(fd);
 }
+/* Objects that asked us not to see their mmaps, munmaps and mremaps. Append-only
+ * and read without the lock: the preload and trap paths check before taking it. We
+ * record the PC and find its link map lazily, so registering works early. */
+#define MAX_EXCLUDED_OBJECTS 8
+static const void *excluded_pcs[MAX_EXCLUDED_OBJECTS];
+static struct link_map *excluded_lms[MAX_EXCLUDED_OBJECTS];
+static unsigned n_excluded;
+void __liballocs_exclude_mmaps_from_object(const void *pc_in_object)
+{
+	unsigned i = __atomic_fetch_add(&n_excluded, 1, __ATOMIC_RELAXED);
+	if (i >= MAX_EXCLUDED_OBJECTS)
+	{
+		debug_printf(0, "warning: too many objects excluding their mmaps (max %d); "
+			"mmaps by the object at %p will be indexed. Raise MAX_EXCLUDED_OBJECTS.\n",
+			MAX_EXCLUDED_OBJECTS, pc_in_object);
+		return;
+	}
+	__atomic_store_n(&excluded_pcs[i], pc_in_object, __ATOMIC_RELEASE);
+}
+_Bool __mmap_allocator_is_excluded_caller(const void *caller)
+{
+	unsigned n = __atomic_load_n(&n_excluded, __ATOMIC_RELAXED);
+	if (!caller || !n) return 0;
+	if (n > MAX_EXCLUDED_OBJECTS) n = MAX_EXCLUDED_OBJECTS;
+	/* Walks r_debug's link maps, like the self-call checks: no lock, no dladdr. */
+	struct link_map *caller_lm = get_highest_loaded_object_below((void*) caller);
+	if (!caller_lm) return 0;
+	for (unsigned i = 0; i < n; ++i)
+	{
+		struct link_map *lm = __atomic_load_n(&excluded_lms[i], __ATOMIC_RELAXED);
+		if (!lm)
+		{
+			const void *pc = __atomic_load_n(&excluded_pcs[i], __ATOMIC_ACQUIRE);
+			if (!pc) continue; /* still being registered */
+			lm = get_highest_loaded_object_below((void*) pc);
+			__atomic_store_n(&excluded_lms[i], lm, __ATOMIC_RELAXED);
+		}
+		if (lm == caller_lm) return 1;
+	}
+	return 0;
+}
+
 static _Bool initialized;
 static _Bool trying_to_initialize;
 
 _Bool __mmap_allocator_is_initialized(void)
 {
 	return initialized;
+}
+
+/* What excluded objects mapped before we were initialised. Our /proc scan
+ * must leave it out, else their unseen munmaps leave stale bigallocs. */
+#define MAX_EARLY_EXCLUDED_MAPPINGS 32
+static struct { uintptr_t begin, end; } early_excluded[MAX_EARLY_EXCLUDED_MAPPINGS];
+static unsigned n_early_excluded;
+void __mmap_allocator_note_excluded_mapping(void *begin, size_t length)
+{
+	if (initialized || !length) return;
+	unsigned i = __atomic_fetch_add(&n_early_excluded, 1, __ATOMIC_RELAXED);
+	if (i >= MAX_EARLY_EXCLUDED_MAPPINGS)
+	{
+		debug_printf(0, "warning: too many early mappings by excluded objects (max %d); "
+			"%p-%p will be indexed and may go stale. Raise MAX_EARLY_EXCLUDED_MAPPINGS.\n",
+			MAX_EARLY_EXCLUDED_MAPPINGS, begin, (char*) begin + length);
+		return;
+	}
+	early_excluded[i].end = (uintptr_t) begin + ROUND_UP(length, PAGE_SIZE);
+	__atomic_store_n(&early_excluded[i].begin, (uintptr_t) begin, __ATOMIC_RELEASE);
+}
+void __mmap_allocator_forget_excluded_mapping(void *begin, size_t length)
+{
+	if (initialized || !length) return;
+	uintptr_t b = (uintptr_t) begin, e = b + ROUND_UP(length, PAGE_SIZE);
+	unsigned n = __atomic_load_n(&n_early_excluded, __ATOMIC_RELAXED);
+	if (n > MAX_EARLY_EXCLUDED_MAPPINGS) n = MAX_EARLY_EXCLUDED_MAPPINGS;
+	for (unsigned i = 0; i < n; ++i)
+	{
+		uintptr_t rb = __atomic_load_n(&early_excluded[i].begin, __ATOMIC_ACQUIRE);
+		uintptr_t re = early_excluded[i].end;
+		if (!rb || e <= rb || b >= re) continue;
+		if (b <= rb && e >= re) early_excluded[i].end = rb; /* gone */
+		else if (b <= rb) __atomic_store_n(&early_excluded[i].begin, e, __ATOMIC_RELEASE);
+		else
+		{
+			early_excluded[i].end = b;
+			/* A hole in the middle: the top part needs its own slot. */
+			if (e < re) __mmap_allocator_note_excluded_mapping((void*) e, re - e);
+		}
+	}
 }
 
 static void *data_segment_start_addr;
@@ -1481,10 +1563,9 @@ static _Bool extend_current(struct mapping_sequence *cur, struct maps_entry *ent
 				filename, NULL);
 };
 
-static int add_missing_cb(struct maps_entry *ent, char *linebuf, void *args_as_void)
+static int add_missing_piece(struct maps_entry *ent, struct add_missing_cb_args *args)
 {
 	unsigned long size = ent->second - ent->first;
-	struct add_missing_cb_args *args = (struct add_missing_cb_args *) args_as_void;
 	struct mapping_sequence *cur = args->seq;
 	
 	// if this mapping looks like a memtable, we skip it
@@ -1538,6 +1619,42 @@ static int add_missing_cb(struct maps_entry *ent, char *linebuf, void *args_as_v
 		if (!began_new) abort();
 	}
 
+	return 0; // keep going
+}
+
+static int add_missing_cb(struct maps_entry *ent, char *linebuf, void *args_as_void)
+{
+	struct add_missing_cb_args *args = (struct add_missing_cb_args *) args_as_void;
+	/* Leave out what excluded objects mapped early. The kernel may have
+	 * merged it with its neighbours into one line, so carve. */
+	uintptr_t lo = ent->first;
+	while (lo < ent->second)
+	{
+		uintptr_t hole_begin = ent->second, hole_end = ent->second;
+		unsigned n = __atomic_load_n(&n_early_excluded, __ATOMIC_RELAXED);
+		if (n > MAX_EARLY_EXCLUDED_MAPPINGS) n = MAX_EARLY_EXCLUDED_MAPPINGS;
+		for (unsigned i = 0; i < n; ++i)
+		{
+			uintptr_t rb = __atomic_load_n(&early_excluded[i].begin, __ATOMIC_ACQUIRE);
+			uintptr_t re = early_excluded[i].end;
+			if (!rb || rb >= re || re <= lo || rb >= ent->second) continue;
+			if (rb < lo) rb = lo;
+			if (rb < hole_begin) { hole_begin = rb; hole_end = re; }
+		}
+		if (lo == ent->first && hole_begin == ent->second) return add_missing_piece(ent, args);
+		if (hole_begin > lo)
+		{
+			struct maps_entry piece;
+			memcpy(&piece, ent, sizeof piece);
+			piece.first = lo;
+			piece.second = hole_begin;
+			if (piece.rest[0] == '/') piece.offset += lo - ent->first;
+			add_missing_piece(&piece, args);
+		}
+		if (hole_begin < ent->second) debug_printf(1, "leaving out %p-%p, mapped early by an excluded object\n",
+			(void*) hole_begin, (void*) hole_end);
+		lo = hole_end;
+	}
 	return 0; // keep going
 }
 
@@ -1613,8 +1730,9 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 	if (out_type) *out_type = NULL;
 	if (out_base) *out_base = b->begin;
 	if (out_size) *out_size = (char*) b->end - (char*) b->begin;
-	if (out_site) *out_site = ((struct mapping_sequence *) b->allocator_private)->
-		mappings[0].caller; // bit of a HACK: just use the first one in the seq
+	// a bigalloc made over its own mapping by an object we don't watch has no seq
+	if (out_site) *out_site = b->allocator_private ? ((struct mapping_sequence *) b->allocator_private)->
+		mappings[0].caller : NULL; // bit of a HACK: just use the first one in the seq
 	
 	// success
 	return NULL;
