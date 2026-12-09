@@ -1118,7 +1118,10 @@ void ( __attribute__((constructor(101))) __mmap_allocator_init)(void)
 		/* Before we ask libsystrap to do anything, ensure the file metadata
 		 * for the early libs is in place. This will skip the meta-objects,
 		 * which we're not ready to do yet (it's a dlopen/mmap that we want
-		 * to trap). */
+		 * to trap). We are librunt's initializer, so it may now use
+		 * dl_iterate_phdr (for the vdso) and warn on our stream. */
+		(void) get_stream_err();
+		__librunt_is_initialized = 1;
 		__runt_files_init();
 		assert(early_lib_handles[0]);
 		/* Now we're ready to take traps for subsequent mmaps and sbrk. */
