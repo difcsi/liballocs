@@ -427,6 +427,7 @@ struct file_metadata *__static_file_allocator_notify_load(void *handle, const vo
 	 * and that is by design. libsystrap requires us to have section metadata
 	 * before the mmap allocator is fully initialized, so librunt will call
 	 * in here really early to set up the early libs' metadata. */
+	__liballocs_alaska_notice_load();
 	struct link_map *l = (struct link_map *) handle;
 	/* We may know it already: a query from its constructors caught us up
 	 * (see below) before the dlopen wrapper could tell us. */

@@ -45,6 +45,7 @@
 
 struct __liballocs_memrange_cache __liballocs_ool_cache; // all zeroes
 _Bool __liballocs_is_initialized;
+struct allocator *__liballocs_alaska_heap_allocator_found;
 
 struct big_allocation;
 

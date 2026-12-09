@@ -451,7 +451,7 @@ extern struct allocator __global_malloc_allocator;
 extern struct allocator __ld_so_malloc_allocator;
 extern struct allocator __generic_small_allocator; /* usual suballoc impl */
 extern struct allocator __generic_uniform_allocator; /* usual suballoc impl */
-extern struct allocator __alaska_heap_allocator; /* Alaska handle-based backing heap */
+extern struct allocator __alaska_heap_allocator __attribute__((weak)); /* Alaska handle-based backing heap; defined by libalaska */
 // FIXME: These are indexes, not allocators
 // extern struct allocator __libc_malloc_allocator; // good idea? probably not
 // extern struct allocator __global_obstack_allocator;
@@ -460,11 +460,20 @@ extern struct allocator __alaska_heap_allocator; /* Alaska handle-based backing 
 
 /* Allocators that carry a liballocs trailing `struct insert` (and hence a
  * per-object lifetime-policy mask). The Alaska handle heap reserves room for an
- * insert at the end of every sized backing object (the stackscan build injects
- * -DALASKA_LIBALLOCS_INSERT_RESERVE=sizeof(struct insert)), so its objects host a
- * trailing insert exactly like default-malloc chunks. See src/allocators/alaska.c. */
+ * insert at the end of every backing object (ALASKA_LIBALLOCS_INSERT_RESERVE,
+ * sizeof(struct insert) in an Alaska built with ALASKA_ENABLE_LIBALLOCS), so its
+ * objects host a trailing insert exactly like default-malloc chunks; libalaska
+ * types them there. See src/allocators/alaska.c for the lifetime policies.
+ * libalaska may be dlopened after us, when our weak reference is already bound
+ * to NULL, so we compare against the address found at load time (NULL until then). */
+extern struct allocator *__liballocs_alaska_heap_allocator_found;
+static inline struct allocator *__liballocs_alaska_heap_allocator(void)
+{
+	return __atomic_load_n(&__liballocs_alaska_heap_allocator_found, __ATOMIC_RELAXED);
+}
 #define ALLOCATOR_HANDLE_LIFETIME_INSERT(a) \
-	((a) == &__default_lib_malloc_allocator || (a) == &__alaska_heap_allocator)
+	((a) == &__default_lib_malloc_allocator \
+		|| ((a) && (a) == __liballocs_alaska_heap_allocator()))
 
 size_t __alloca_usable_size(void *ptr);
 
@@ -476,18 +485,16 @@ void __mmap_allocator_notify_mremap(void *ret_addr, void *old_addr, size_t old_s
 	size_t new_size, int flags, void *new_address, void *caller);
 void __mmap_allocator_notify_munmap(void *addr, size_t length, void *caller);
 
-/* Alaska backing-heap allocator (src/allocators/alaska.c). Claims an Alaska heap
- * page lazily when a query for an un-indexed backing address arrives; the halloc
- * index path records/forgets per-object allocsites for type resolution. */
-_Bool __alaska_allocator_notify_unindexed_address(const void *ptr);
-void __alaska_allocator_record_object(void *base, const void *site, unsigned long size);
-void __alaska_allocator_forget_object(void *base);
-/* Called by Alaska's halloc/hfree (weakly) with an object's backing base (and,
- * on alloc, the caller-requested size), so we can bind/unbind the pending
- * __current_allocsite and the exact size to that object. */
+/* Alaska lifetime-policy hooks (src/allocators/alaska.c). Called by Alaska's
+ * halloc/hfree (weakly) with an object's backing base; alloc seeds the GC policy
+ * in its insert, free and realloc do nothing. */
 void __liballocs_notify_alaska_alloc(void *backing_base, unsigned long requested_size);
 void __liballocs_notify_alaska_free(void *backing_base);
 void __liballocs_notify_alaska_realloc(void *old_base, void *new_base, unsigned long requested_size);
+/* libalaska's __alaska_heap_allocator.free. */
+void __liballocs_alaska_lifetime_free(struct allocated_chunk *start);
+/* An object was loaded: look for libalaska's allocator if we lack it. Lock-free. */
+void __liballocs_alaska_notice_load(void) __attribute__((visibility("hidden")));
 
 _Bool __mmap_allocator_is_initialized(void) __attribute__((visibility("hidden")));
 /* True if `caller` lies in an object that asked us not to see its mappings. Takes no lock. */
