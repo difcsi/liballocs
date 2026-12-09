@@ -114,9 +114,9 @@ extern uintptr_t executable_data_segment_start_addr;
 extern struct big_allocation *brk_mapping_bigalloc;
 
 struct dl_phdr_info; /* for include contexts that lack this */
-void mmap_replacement(struct generic_syscall *s, post_handler *post);
-void munmap_replacement(struct generic_syscall *s, post_handler *post);
-void mremap_replacement(struct generic_syscall *s, post_handler *post);
+long mmap_replacement(struct generic_syscall *s);
+long munmap_replacement(struct generic_syscall *s);
+long mremap_replacement(struct generic_syscall *s);
 void __liballocs_systrap_init(void);
 void __systrap_brk_hack(void);
 
@@ -189,7 +189,7 @@ struct frame_uniqtype_and_offset
 };
 
 #define META_OBJ_SUFFIX "-meta.so"
-#define MAX_EARLY_LIBS 128
+#define MAX_EARLY_LIBS 512 /* as in librunt, which owns the array */
 extern struct link_map *early_lib_handles[MAX_EARLY_LIBS];
 
 /* avoid dependency on libc headers (in this header only) */

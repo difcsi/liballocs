@@ -472,6 +472,7 @@ struct allocator ALLOC_ALLOCATOR_NAME(allocator_namefrag) = { \
 	 * __liballocs_attach_lifetime_policy() jump through a NULL pointer. */ \
 	.get_size = (unsigned long (*)(void *)) sizefn, \
 	.free = (void (*)(struct allocated_chunk *)) free, \
+	.arena_reshaped = index_namefrag ## _arena_reshaped, \
 };
 
 #ifdef LIFETIME_POLICIES

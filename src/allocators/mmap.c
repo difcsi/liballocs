@@ -262,6 +262,21 @@ static void add_mapping_sequence_bigalloc_if_absent(struct mapping_sequence *seq
 	}
 	else if (parent_begin && !parent_end)
 	{
+		/* Our private heap never grows. What follows it is someone else's
+		 * mapping, e.g. a malloc'd chunk mmapped before we initialized,
+		 * so chop the heap off and add the rest. */
+		if (parent_begin == __liballocs_private_nommap_malloc_bigalloc)
+		{
+			unsigned n = 0;
+			while ((uintptr_t) seq->mappings[n].end <= (uintptr_t) parent_begin->end) ++n;
+			memmove(&seq->mappings[0], &seq->mappings[n],
+				(seq->nused - n) * sizeof (struct mapping_entry));
+			bzero(&seq->mappings[seq->nused - n], n * sizeof (struct mapping_entry));
+			seq->nused -= n;
+			seq->begin = seq->mappings[0].begin = parent_begin->end;
+			check_mapping_sequence_sanity(seq);
+			goto go_ahead;
+		}
 		/* If we've been given a mapping sequence of which parent_begin's
 		 * is a suffix, then extend parent_begin to cover the new end
 		 * and copy the new mapping sequence in. */
@@ -1111,7 +1126,10 @@ void ( __attribute__((constructor(101))) __mmap_allocator_init)(void)
 		/* Before we ask libsystrap to do anything, ensure the file metadata
 		 * for the early libs is in place. This will skip the meta-objects,
 		 * which we're not ready to do yet (it's a dlopen/mmap that we want
-		 * to trap). */
+		 * to trap). We are librunt's initializer, so it may now use
+		 * dl_iterate_phdr (for the vdso) and warn on our stream. */
+		(void) get_stream_err();
+		__librunt_is_initialized = 1;
 		__runt_files_init();
 		assert(early_lib_handles[0]);
 		/* Now we're ready to take traps for subsequent mmaps and sbrk. */
@@ -1828,14 +1846,12 @@ static void test_mapping_overlap(void)
 	}
 }
 
-/* HACK: to integrate this with the test/ infrastructure,
- * the 'lib-test' test loads the liballocs_test.so library with dlopen.
- * This *should* run its constructors, including this function. */
-#ifdef TEST
-static void run_tests(void) __attribute__((constructor));
-static void run_tests(void)
+/* Run by 'make TEST=1 unit-tests' (see src/Makefile). */
+#ifdef UNIT_TEST
+int main(void)
 {
 	test_mapping_overlap();
+	return 0;
 }
 #endif
 #endif

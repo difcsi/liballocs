@@ -37,6 +37,9 @@ void __mmap_allocator_notify_mprotect(void *addr, size_t len, int prot)
 			__attribute__((weak));
 void __mmap_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
 void __brk_allocator_notify_brk(void *new_curbrk, const void *caller) __attribute__((weak));
+_Bool __liballocs_sigbus_rt_sigaction(const unsigned long *kact, unsigned long *koldact)
+			__attribute__((weak));
+void __liballocs_sigbus_fork_child(void) __attribute__((weak));
 _Bool __static_file_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
 _Bool __static_segment_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
 _Bool __alaska_world_stopped_here(void) __attribute__((weak));
@@ -71,14 +74,23 @@ static void say_if_indexed(void *addr, size_t len)
 	}
 }
 
-void brk_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-void brk_replacement(struct generic_syscall *s, post_handler *post)
+/* A replacement resumes the caller itself: return value in, past the trap. */
+void __liballocs_systrap_resume(struct generic_syscall *s, long ret) __attribute__((visibility("hidden")));
+#define resume __liballocs_systrap_resume
+
+long brk_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long brk_replacement(struct generic_syscall *s)
 {
 	/* Linux gives us the old value on failure, and the new value on success.
 	 * In other words it always gives us the current sbrk. */
 	void *brk_asked_for = (void*) s->args[0];
 	/* The next brk with the world running brings the brk bigalloc up to date. */
-	if (WORLD_STOPPED_HERE) { post(s, (long) raw_brk(brk_asked_for), 1); return; }
+	if (WORLD_STOPPED_HERE)
+	{
+		long ret = (long) raw_brk(brk_asked_for);
+		resume(s, ret);
+		return ret;
+	}
 	/* HMM. Can I do a raw syscall here? It's an out-of-line call, but
 	 * within DSO. So it should not be trapped. Right? */
 	/* The mapping change and its bookkeeping are atomic under the pageindex lock. */
@@ -88,12 +100,13 @@ void brk_replacement(struct generic_syscall *s, post_handler *post)
 		GUESS_CALLER(s));
 	__liballocs_unlock();
 	
-	/* Do the post-handling and resume. */
-	post(s, (long) brk_returned, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, (long) brk_returned);
+	return (long) brk_returned;
 }
 
-void mmap_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-void mmap_replacement(struct generic_syscall *s, post_handler *post)
+long mmap_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long mmap_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mmap arguments. */
 	void *addr = (void*) s->args[0];
@@ -106,8 +119,9 @@ void mmap_replacement(struct generic_syscall *s, post_handler *post)
 	void *caller = GUESS_CALLER(s);
 	if (WORLD_STOPPED_HERE)
 	{
-		post(s, (long) raw_mmap(addr, length, prot, flags, fd, offset), 1);
-		return;
+		long ret = (long) raw_mmap(addr, length, prot, flags, fd, offset);
+		resume(s, ret);
+		return ret;
 	}
 	__liballocs_lock();
 	/* Nudge them. */
@@ -126,12 +140,13 @@ void mmap_replacement(struct generic_syscall *s, post_handler *post)
 	}
 	__liballocs_unlock();
 
-	/* Do the post-handling and resume. */
-	post(s, (long) ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, (long) ret);
+	return (long) ret;
 }
 
-void munmap_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-void munmap_replacement(struct generic_syscall *s, post_handler *post)
+long munmap_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long munmap_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mmap arguments. */
 	void *addr = (void*) s->args[0];
@@ -139,8 +154,9 @@ void munmap_replacement(struct generic_syscall *s, post_handler *post)
 	if (WORLD_STOPPED_HERE)
 	{
 		say_if_indexed(addr, length);
-		post(s, raw_munmap(addr, length), 1);
-		return;
+		long ret = raw_munmap(addr, length);
+		resume(s, ret);
+		return ret;
 	}
 	
 	/* Do the call. */
@@ -152,12 +168,13 @@ void munmap_replacement(struct generic_syscall *s, post_handler *post)
 		GUESS_CALLER(s));
 	__liballocs_unlock();
 	
-	/* Do the post-handling and resume. */
-	post(s, ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, ret);
+	return ret;
 }
 
-void mremap_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-void mremap_replacement(struct generic_syscall *s, post_handler *post)
+long mremap_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long mremap_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mremap arguments. */
 	void *old_addr = (void*) s->args[0];
@@ -168,9 +185,10 @@ void mremap_replacement(struct generic_syscall *s, post_handler *post)
 	if (WORLD_STOPPED_HERE)
 	{
 		say_if_indexed(old_addr, old_length);
-		post(s, (long) raw_mremap(old_addr, old_length, new_length, mremap_flags,
-			maybe_new_address), 1);
-		return;
+		long ret = (long) raw_mremap(old_addr, old_length, new_length, mremap_flags,
+			maybe_new_address);
+		resume(s, ret);
+		return ret;
 	}
 
 	/* FIXME: share with preload.c */
@@ -205,12 +223,13 @@ void mremap_replacement(struct generic_syscall *s, post_handler *post)
 	}
 	__liballocs_unlock();
 	
-	/* Do the post-handling and resume. */
-	post(s, (long) ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, (long) ret);
+	return (long) ret;
 }
 
-void mprotect_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-void mprotect_replacement(struct generic_syscall *s, post_handler *post)
+long mprotect_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long mprotect_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mprotect arguments. */
 	void *addr = (void*) s->args[0];
@@ -226,11 +245,52 @@ void mprotect_replacement(struct generic_syscall *s, post_handler *post)
 	}
 	__liballocs_unlock();
 
-	post(s, ret, 1);
+	resume(s, ret);
+	return ret;
 }
 
-void open_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-void open_replacement(struct generic_syscall *s, post_handler *post)
+/* The preload's signal() and sigaction() keep our lazy-pageindex SIGBUS handler
+ * installed; other paths (sysv_signal, sigset, raw syscall) from code we trapped
+ * at start-up arrive here. FIXME: code mapped later (dlopen) is not trapped. */
+long rt_sigaction_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long rt_sigaction_replacement(struct generic_syscall *s)
+{
+	int signum = (int) s->args[0];
+	const unsigned long *act = (const unsigned long *) s->args[1];
+	unsigned long *oldact = (unsigned long *) s->args[2];
+	long ret;
+	if (s->args[3] != sizeof (unsigned long)) ret = -/*EINVAL*/22;
+	else if (signum == /*SIGBUS*/ 7 && &__liballocs_sigbus_rt_sigaction
+			&& __liballocs_sigbus_rt_sigaction(act, oldact)) ret = 0;
+	else ret = raw_rt_sigaction(signum, (const struct __asm_sigaction *) act,
+			(struct __asm_sigaction *) oldact);
+
+	resume(s, ret);
+	return ret;
+}
+
+#ifndef SYS_clone3
+#define SYS_clone3 435 /* x86-64 */
+#endif
+/* A fork we trapped returns 0 in the child here, before any of the child's code
+ * runs: the child owns its copy of the SIGBUS record. A vfork reaches the kernel
+ * as a clone without CLONE_VM (libsystrap runs it so); a real vfork shares our
+ * memory, so is never matched. */
+static void post_handling(struct generic_syscall *gsp, long int ret)
+{
+	if (ret == 0 && &__liballocs_sigbus_fork_child
+			&& (gsp->syscall_number == SYS_fork
+				|| (gsp->syscall_number == SYS_clone
+					&& !(gsp->args[0] & /*CLONE_VM*/ 0x100))
+				|| (gsp->syscall_number == SYS_clone3
+					&& !(*(unsigned long long *) gsp->args[0] & /*CLONE_VM*/ 0x100))))
+	{
+		__liballocs_sigbus_fork_child();
+	}
+}
+
+long open_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long open_replacement(struct generic_syscall *s)
 {
 	/* Unpack the arguments */
 	const char *path = (const char *) s->args[0];
@@ -242,12 +302,13 @@ void open_replacement(struct generic_syscall *s, post_handler *post)
 	
 	int ret = raw_open(path, flags, mode);
 	
-	/* Do the post-handling and resume. */
-	post(s, ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, ret);
+	return ret;
 }
 
-void openat_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-void openat_replacement(struct generic_syscall *s, post_handler *post)
+long openat_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long openat_replacement(struct generic_syscall *s)
 {
 	/* Unpack the arguments */
 	int dirfd = (int) s->args[0];
@@ -260,8 +321,47 @@ void openat_replacement(struct generic_syscall *s, post_handler *post)
 
 	int ret = raw_openat(dirfd, path, flags, mode);
 
-	/* Do the post-handling and resume. */
-	post(s, ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, ret);
+	return ret;
+}
+
+/* systrap relies on SIGILL always being deliverable (it traps every syscall with
+ * ud2). Code that blocks all signals -- e.g. libunwind or Alaska's barrier --
+ * would block SIGILL too, making the next trapped syscall fatal. So strip SIGILL
+ * from any rt_sigprocmask block/setmask request at the syscall-emulation entry.
+ * (libsystrap strips it from a new action's sa_mask itself.)
+ * We own SIGILL: every trapped syscall is a ud2. The preload's signal() and
+ * sigaction() hand the program's SIGILL handler to libsystrap to chain to, but
+ * other paths (sysv_signal, sigset, raw syscall) reach rt_sigaction directly,
+ * so turn any change of SIGILL's action into a query here. */
+#ifndef SYS_rt_sigprocmask
+#define SYS_rt_sigprocmask 14 /* x86-64 */
+#endif
+#ifndef SYS_rt_sigaction
+#define SYS_rt_sigaction 13 /* x86-64 */
+#endif
+#define SIGILL_BIT (1UL << (4 /*SIGILL*/ - 1))
+static void pre_handling(struct generic_syscall *gsp)
+{
+	if (gsp->syscall_number == SYS_rt_sigprocmask)
+	{
+		int how = (int) gsp->args[0];               /* SIG_BLOCK==0, SIG_SETMASK==2 */
+		const unsigned long *set = (const unsigned long *) gsp->args[1];
+		size_t sz = (size_t) gsp->args[3];          /* sigsetsize, normally 8 */
+		if (set && (how == 0 /*SIG_BLOCK*/ || how == 2 /*SIG_SETMASK*/))
+		{
+			static __thread unsigned long stripped[16];
+			size_t n = sz / sizeof (unsigned long);
+			if (n < 1) n = 1; else if (n > 16) n = 16;
+			for (size_t i = 0; i < n; ++i) stripped[i] = set[i];
+			stripped[0] &= ~SIGILL_BIT; /* never let SIGILL be blocked */
+			gsp->args[1] = (long) stripped;
+		}
+	}
+	else if (gsp->syscall_number == SYS_rt_sigaction
+			&& (int) gsp->args[0] == /*SIGILL*/ 4
+			&& gsp->args[1] != 0) gsp->args[1] = 0;
 }
 
 static int maybe_trap_map_cb(struct maps_entry *ent, char *linebuf, void *interpreter_fname_as_void)
@@ -298,49 +398,6 @@ static _Bool found_a_brk_or_sbrk;
  * This also avoids the "two copies" problem we had before, because only one copy
  * of this symbol will be callable, and the library initializer doesn't call it. 
  * But it does mean that libcrunch's stubs library has to call us explicitly. */
-/* systrap relies on SIGILL always being deliverable (it traps every syscall with
- * ud2). Code that blocks all signals -- e.g. libunwind or Alaska's barrier --
- * would block SIGILL too, making the next trapped syscall fatal. So strip SIGILL
- * from any rt_sigprocmask block/setmask request at the syscall-emulation entry. */
-#ifndef SYS_rt_sigprocmask
-#define SYS_rt_sigprocmask 14 /* x86-64 */
-#endif
-#ifndef SYS_rt_sigaction
-#define SYS_rt_sigaction 13 /* x86-64 */
-#endif
-#define SIGILL_BIT (1UL << (4 /*SIGILL*/ - 1))
-void __systrap_pre_handling(struct generic_syscall *gsp)
-{
-	if (gsp->syscall_number == SYS_rt_sigprocmask)
-	{
-		int how = (int) gsp->args[0];               /* SIG_BLOCK==0, SIG_SETMASK==2 */
-		const unsigned long *set = (const unsigned long *) gsp->args[1];
-		size_t sz = (size_t) gsp->args[3];          /* sigsetsize, normally 8 */
-		if (set && (how == 0 /*SIG_BLOCK*/ || how == 2 /*SIG_SETMASK*/))
-		{
-			static __thread unsigned long stripped[16];
-			size_t n = sz / sizeof (unsigned long);
-			if (n < 1) n = 1; else if (n > 16) n = 16;
-			for (size_t i = 0; i < n; ++i) stripped[i] = set[i];
-			stripped[0] &= ~SIGILL_BIT; /* never let SIGILL be blocked */
-			gsp->args[1] = (long) stripped;
-		}
-	}
-	else if (gsp->syscall_number == SYS_rt_sigaction)
-	{
-		/* A handler with SIGILL in its sa_mask would block SIGILL while it runs,
-		 * making a trapped syscall inside it fatal. Strip SIGILL from sa_mask. The
-		 * kernel struct sigaction is { handler@0, flags@8, restorer@16, mask@24 }. */
-		const unsigned long *act = (const unsigned long *) gsp->args[1];
-		if (act)
-		{
-			static __thread unsigned long actbuf[8]; /* >= kernel sigaction (32 bytes) */
-			for (int i = 0; i < 4; ++i) actbuf[i] = act[i];
-			actbuf[3] &= ~SIGILL_BIT;                 /* sa_mask is word 3 (offset 24) */
-			gsp->args[1] = (long) actbuf;
-		}
-	}
-}
 
 /* Public forwarders for libsystrap's saved-context accessors. The *_internal
  * extractors live in libsystrap but it is linked with --exclude-libs, so they
@@ -371,6 +428,9 @@ void __liballocs_systrap_init(void)
 	replaced_syscalls[SYS_brk] = brk_replacement;
 	replaced_syscalls[SYS_open] = open_replacement;
 	replaced_syscalls[SYS_openat] = openat_replacement;
+	replaced_syscalls[SYS_rt_sigaction] = rt_sigaction_replacement;
+	__systrap_pre_handling = pre_handling;
+	__systrap_post_handling = post_handling;
 	/* Resume clone/clone3 children by rt_sigreturn'ing directly from the copied
 	 * sigframe rather than unwinding the SIGILL handler's epilogue, which races
 	 * under Alaska's clone-site stack layout. See do_clone/do_clone3. */

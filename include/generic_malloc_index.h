@@ -410,6 +410,96 @@ static inline _Bool __liballocs_caller_in_alaska_runtime(const void *caller)
 	return 0;
 }
 
+/* The pageindex reshaped our arena (see struct allocator). If it lost its
+ * beginning, we drop the words before it. If it split it, 'split_off' gets
+ * its own info, with our words from its beginning on. We keep the words up
+ * to our (new) end. */
+static inline void __generic_malloc_arena_reshaped(struct big_allocation *arena,
+	struct big_allocation *split_off)
+{
+	struct arena_bitmap_info *info = arena->suballocator_private;
+	if (!info) return;
+	const uintptr_t span = MALLOC_ALIGN * BITMAP_WORD_NBITS;
+#ifndef NO_PTHREADS
+	int lock_ret = pthread_mutex_lock(&info->mutex);
+	assert(lock_ret == 0);
+#endif
+	void *base = ROUND_DOWN_PTR(arena->begin, span);
+	if ((uintptr_t) base > (uintptr_t) info->bitmap_base_addr)
+	{
+		unsigned long ndropped = ((uintptr_t) base - (uintptr_t) info->bitmap_base_addr) / span;
+		if (ndropped > info->nwords) ndropped = info->nwords;
+		/* Their chunks are gone, so their bits must be clear. */
+		for (unsigned long i = 0; i < ndropped; ++i) assert(!info->bitmap[i]);
+		memmove(info->bitmap, info->bitmap + ndropped,
+			(info->nwords - ndropped) * sizeof (bitmap_word_t));
+		/* The padding bytes run parallel to the bitmap. */
+		if (info->padding) memmove(info->padding, info->padding + ndropped * BITMAP_WORD_NBITS,
+			(info->nwords - ndropped) * BITMAP_WORD_NBITS);
+		info->nwords -= ndropped;
+		info->bitmap_base_addr = base;
+	}
+	if (split_off)
+	{
+		assert(split_off->suballocator_private == info);
+		struct arena_bitmap_info *new_info = __liballocs_private_malloc(sizeof (*new_info));
+		if (!new_info) abort();
+		new_info->bitmap_base_addr = ROUND_DOWN_PTR(split_off->begin, span);
+		assert((uintptr_t) new_info->bitmap_base_addr >= (uintptr_t) info->bitmap_base_addr);
+		unsigned long first_word = ((uintptr_t) new_info->bitmap_base_addr
+			- (uintptr_t) info->bitmap_base_addr) / span;
+		new_info->nwords = (first_word < info->nwords) ? info->nwords - first_word : 0;
+		new_info->bitmap = NULL;
+		new_info->padding = NULL;
+		if (new_info->nwords)
+		{
+			new_info->bitmap = __liballocs_private_malloc(new_info->nwords * sizeof (bitmap_word_t));
+			if (!new_info->bitmap) abort();
+			memcpy(new_info->bitmap, info->bitmap + first_word,
+				new_info->nwords * sizeof (bitmap_word_t));
+			if (info->padding)
+			{
+				new_info->padding = __liballocs_private_malloc(new_info->nwords * BITMAP_WORD_NBITS);
+				if (!new_info->padding) abort();
+				memcpy(new_info->padding, info->padding + first_word * BITMAP_WORD_NBITS,
+					new_info->nwords * BITMAP_WORD_NBITS);
+			}
+		}
+		new_info->mutex = (pthread_mutex_t) PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+		new_info->bitmap_insert_count = 0;
+		/* These only bound searches, so the old ones are still good. */
+		new_info->biggest_allocated_object = info->biggest_allocated_object;
+		new_info->biggest_unpromoted_object = info->biggest_unpromoted_object;
+#ifdef TRACE_GENERIC_MALLOC_INDEX
+		new_info->next_recently_freed_to_replace = &new_info->recently_freed[0];
+		bzero(new_info->recently_freed, sizeof new_info->recently_freed);
+#endif
+		split_off->suballocator_private = new_info;
+	}
+	unsigned long nwords = ((uintptr_t) ROUND_UP_PTR(arena->end, span)
+		- (uintptr_t) info->bitmap_base_addr) / span;
+	if (nwords < info->nwords)
+	{
+		info->nwords = nwords;
+		if (nwords)
+		{
+			bitmap_word_t *b = __liballocs_private_realloc(info->bitmap,
+				nwords * sizeof (bitmap_word_t));
+			if (b) info->bitmap = b;
+			if (info->padding)
+			{
+				unsigned char *p = __liballocs_private_realloc(info->padding,
+					nwords * BITMAP_WORD_NBITS);
+				if (p) info->padding = p;
+			}
+		}
+	}
+#ifndef NO_PTHREADS
+	lock_ret = pthread_mutex_unlock(&info->mutex);
+	assert(lock_ret == 0);
+#endif
+}
+
 static inline struct insert *__generic_malloc_index_insert(
 	struct allocator *a,
 	struct arena_bitmap_info *info,
@@ -425,10 +515,12 @@ static inline struct insert *__generic_malloc_index_insert(
 	int lock_ret;
 	BIG_LOCK
 	// first check our bitmap is big enough
-	ensure_has_bitmap_to(a, info, (char*) allocptr + caller_requested_size);
+	/* A zero-size request (e.g. alloca(0)) still needs allocptr's own bit, and the
+	 * arena may begin at allocptr (an alloca'ing frame does), so never ask for less than 1 byte. */
+	ensure_has_bitmap_to(a, info, (char*) allocptr + (caller_requested_size ? caller_requested_size : 1));
 	bitmap_word_t *bitmap = info->bitmap;
 	/* The address *must* be in our tracked range. Assert this. */
-#ifndef NO_BIGALLOCS
+#if !defined(NO_BIGALLOCS) && !defined(NDEBUG) /* else we look up the arena only to promote */
 	struct big_allocation *arena = __lookup_bigalloc_under_by_suballocator(
 		allocptr, /*arena->suballocator*/ a,
 		/*arena*/ NULL, NULL);
@@ -485,8 +577,9 @@ static inline struct insert *__generic_malloc_index_insert(
 		assert(caller_requested_size <= alloc_usable_size - insert_size);
 		// bigalloc size was the caller-usable size -- WHY? requested size seems better,
 		// because then e.g. if caller is creating an arena, it knows how big it is
-		struct big_allocation *this_chunk_b = __generic_malloc_fresh_big(arena->suballocator,
-			allocptr, caller_requested_size, arena);
+		struct big_allocation *this_chunk_b = __generic_malloc_fresh_big(a,
+			allocptr, caller_requested_size,
+			__lookup_bigalloc_under_by_suballocator(allocptr, a, /*arena*/ NULL, NULL));
 		if (!this_chunk_b) abort();
 	}
 	else
@@ -576,16 +669,7 @@ static inline void __generic_malloc_index_delete(struct allocator *a,
 				allocptr, size);
 #endif
 		__liballocs_delete_bigalloc_at(userptr, b->allocated_by);
-#ifdef TRACE_GENERIC_MALLOC_INDEX
-		if (!info->next_recently_freed_to_replace) info->next_recently_freed_to_replace = &info->recently_freed[0];
-		*info->next_recently_freed_to_replace = userptr;
-		++info->next_recently_freed_to_replace;
-		if (info->next_recently_freed_to_replace == &info->recently_freed[RECENTLY_FREED_SIZE])
-		{
-			info->next_recently_freed_to_replace = &info->recently_freed[0];
-		}
-#endif
-		return;
+		/* Its bit in the arena's bitmap goes too, below. */
 	}
 #endif
 	int lock_ret;
@@ -681,6 +765,7 @@ struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
 	struct insert *found_ins = NULL;  //lookup(arena, mem, &l01_object_start);
 	unsigned long nbits_hidden = 0;
 	void *object_start = NULL;
+	size_t object_size = 0;
 	unsigned start_idx;
 	unsigned long found_bitidx;
 
@@ -718,7 +803,9 @@ struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
 	{
 		found_bitidx += nbits_hidden;
 		object_start = info->bitmap_base_addr + (MALLOC_ALIGN * found_bitidx);
-		found_ins = insert_for_chunk(object_start, sizefn);
+		/* sizefn is a real call, so make it only once. */
+		object_size = caller_usable_size_for_chunk(object_start, sizefn);
+		found_ins = insert_for_chunk_and_caller_usable_size(object_start, object_size);
 	}
 	if (found_ins)
 	{
@@ -729,7 +816,7 @@ struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
 			/* Report the caller's *requested* size, not the (rounded-up) caller-usable
 			 * size, so heap-array lengths are exact. found_bitidx is precisely this
 			 * chunk's granule index, so info->padding[found_bitidx] is its slack. */
-			size_t sz = usersize(object_start, sizefn);
+			size_t sz = object_size;
 			unsigned char pad = info->padding ? info->padding[found_bitidx] : 0;
 			if (pad && pad <= sz) sz -= pad;
 			*out_object_size = sz;

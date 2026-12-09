@@ -454,6 +454,11 @@ const char *assertion, const char *file,
  * chains to it for any SIGILL that isn't one of our syscall trap sites. */
 void __systrap_set_sigill_handler(void (*handler)(int, void *, void *));
 
+/* in pageindex.c: SIGBUS is ours while the pageindex is mapped lazily */
+_Bool __liballocs_sigbus_sigaction(const struct __libc_sigaction *act,
+		struct __libc_sigaction *oldact);
+_Bool __liballocs_sigbus_signal(sighandler_t handler, sighandler_t *out_old);
+
 sighandler_t signal(int signum, sighandler_t handler)
 {
 	static sighandler_t (*orig_signal)(int, sighandler_t);
@@ -473,7 +478,9 @@ sighandler_t signal(int signum, sighandler_t handler)
 		else
 			__systrap_set_sigill_handler((void (*)(int, void *, void *)) handler);
 		ret = SIG_DFL; /* report "no previous handler" */
-	} else ret = orig_signal(signum, handler);
+	}
+	else if (signum == SIGBUS && __liballocs_sigbus_signal(handler, &ret)) {}
+	else ret = orig_signal(signum, handler);
 out:
 	return ret;
 }
@@ -502,7 +509,9 @@ int sigaction(int signum, const struct __libc_sigaction *act,
 			__systrap_set_sigill_handler((void (*)(int, void *, void *)) h);
 		/* Report the currently-installed (our) handler as the old one. */
 		ret = orig_sigaction(SIGILL, NULL, oldact);
-	} else ret = orig_sigaction(signum, act, oldact);
+	}
+	else if (signum == SIGBUS && __liballocs_sigbus_sigaction(act, oldact)) ret = 0;
+	else ret = orig_sigaction(signum, act, oldact);
 out:
 	return ret;
 }
