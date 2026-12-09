@@ -276,6 +276,7 @@ inline struct allocator *__liballocs_leaf_allocator_for(const void *obj,
 
 // declare some more stuff that our inlines need, but is really liballocs-internal
 _Bool __liballocs_notify_unindexed_address(const void *obj);
+_Bool __liballocs_notify_unknown_static_address(const void *obj);
 void __liballocs_report_wild_address(const void *ptr);
 
 /* Here "walk" is primarily walking "down". We do a little walking along,
@@ -650,6 +651,16 @@ __liballocs_get_alloc_info
 	if (out_allocator) *out_allocator = a;
 	err = a->get_info((void*) obj, the_bigalloc, out_alloc_uniqtype, (void**) out_alloc_start,
 			out_alloc_size_bytes, out_alloc_site);
+	/* Maybe obj is in an object not notified yet, e.g. queried from
+	 * its constructor inside dlopen. */
+	if (__builtin_expect(err || a == &__mmap_allocator, 0)
+			&& __liballocs_notify_unknown_static_address(obj))
+	{
+		a = __liballocs_leaf_allocator_for(obj, &the_bigalloc);
+		if (out_allocator) *out_allocator = a;
+		err = a->get_info((void*) obj, the_bigalloc, out_alloc_uniqtype, (void**) out_alloc_start,
+				out_alloc_size_bytes, out_alloc_site);
+	}
 	if (!err || err == &__liballocs_err_unrecognised_alloc_site)
 	{
 		/* We can cache something negative, if we like. */
