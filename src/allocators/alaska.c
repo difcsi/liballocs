@@ -91,9 +91,30 @@ static void *alaska_lockfree_sym(const char *name)
 	return (s == (void *) -1) ? NULL : s;
 }
 
+/* Files mapped so far: loading an object maps its file. A search that found no
+ * libalaska is not repeated until another file is mapped. Plus one (0: never)
+ * is the count at the last such search. */
+static unsigned long alaska_files_mapped;
+static unsigned long alaska_searched_at_plus1;
+
+void __alaska_allocator_notify_file_mapped(void)
+{
+	__atomic_add_fetch(&alaska_files_mapped, 1, __ATOMIC_RELEASE);
+}
+
 static void alaska_resolve_syms(void)
 {
 	if (__atomic_load_n(&alaska_syms_resolved, __ATOMIC_ACQUIRE)) return;
+	/* fake_dlsym reads every object on the link map, so search only while ld.so
+	 * says it is consistent: a dlclose unmaps an object before unlisting it, and
+	 * a dlopen lists one before relocating it. Mid-load, libalaska's code has not
+	 * run yet, so there is nothing to find. */
+	if (find_r_debug()->r_state != RT_CONSISTENT) return;
+	/* Mappings are seen only once systrap is up; before, always search. */
+	_Bool counting = __liballocs_systrap_is_initialized;
+	unsigned long mapped = __atomic_load_n(&alaska_files_mapped, __ATOMIC_ACQUIRE);
+	if (counting && __atomic_load_n(&alaska_searched_at_plus1, __ATOMIC_RELAXED) == mapped + 1)
+		return;
 	if (!pf_alaska_object_base)      pf_alaska_object_base      = &alaska_object_base      ? alaska_object_base      : alaska_lockfree_sym("alaska_object_base");
 	if (!pf_alaska_object_size)      pf_alaska_object_size      = &alaska_object_size      ? alaska_object_size      : alaska_lockfree_sym("alaska_object_size");
 	if (!pf_alaska_heap_page_extent) pf_alaska_heap_page_extent = &alaska_heap_page_extent ? alaska_heap_page_extent : alaska_lockfree_sym("alaska_heap_page_extent");
@@ -111,6 +132,7 @@ static void alaska_resolve_syms(void)
 	if (pf_alaska_object_base && pf_alaska_object_size && pf_alaska_heap_page_extent
 			&& pf_alaska_is_initialized)
 		__atomic_store_n(&alaska_syms_resolved, 1, __ATOMIC_RELEASE);
+	else if (counting) __atomic_store_n(&alaska_searched_at_plus1, mapped + 1, __ATOMIC_RELAXED);
 }
 
 /* Identify the Alaska runtime by its exported-symbol contract rather than its SO

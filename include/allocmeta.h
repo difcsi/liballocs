@@ -486,6 +486,8 @@ _Bool __alaska_allocator_notify_unindexed_address(const void *ptr);
 _Bool __alaska_is_runtime_caller(const void *caller);
 /* True on the thread that has stopped the world for Alaska's barrier: take no locks. */
 _Bool __alaska_world_stopped_here(void);
+/* A file was mapped (maybe an object loaded): look for libalaska again if not found. */
+void __alaska_allocator_notify_file_mapped(void);
 void __alaska_allocator_record_object(void *base, const void *site, unsigned long size);
 void __alaska_allocator_forget_object(void *base);
 /* Does Alaska reserve room for our insert at the end of its objects? */
