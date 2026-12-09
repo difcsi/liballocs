@@ -189,7 +189,7 @@ struct frame_uniqtype_and_offset
 };
 
 #define META_OBJ_SUFFIX "-meta.so"
-#define MAX_EARLY_LIBS 128
+#define MAX_EARLY_LIBS 512 /* as in librunt, which owns the array */
 extern struct link_map *early_lib_handles[MAX_EARLY_LIBS];
 
 /* avoid dependency on libc headers (in this header only) */
