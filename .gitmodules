@@ -10,6 +10,7 @@
 [submodule "contrib/libsystrap"]
 	path = contrib/libsystrap
 	url = https://github.com/stephenrkell/libsystrap.git
+	branch = upstream-fixes
 [submodule "contrib/toolsub"]
 	path = contrib/toolsub
 	url = https://github.com/stephenrkell/toolsub.git
