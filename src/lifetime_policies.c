@@ -48,13 +48,12 @@ int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delre
 }
 
 /* The leaf allocator for obj, as __liballocs_leaf_allocator_for, except that a
- * miss is not final. The object may live in a lazily-indexed region (e.g.
- * Alaska's heap, which is only claimed as a bigalloc on first query); trigger
+ * miss is not final. The object may live in a lazily-indexed region; trigger
  * the same lazy claim __liballocs_get_alloc_info does, then retry. Everything
  * here that asks about an object goes through this: any of them can be the
- * first to touch a freshly-allocated handle's page, and without the claim it is
- * a silent no-op -- a policy that is not attached, a copy whose pointers are not
- * counted, a free that is not noticed. */
+ * first to touch the region, and without the claim it is a silent no-op -- a
+ * policy that is not attached, a copy whose pointers are not counted, a free
+ * that is not noticed. */
 static inline struct allocator *leaf_allocator_claiming(const void *obj,
 		struct big_allocation **out_bigalloc)
 {

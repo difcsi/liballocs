@@ -1,43 +1,28 @@
 /*
- * Alaska backing-heap allocator.
+ * Alaska lifetime-policy hooks.
  *
- * Lets liballocs answer metadata queries (base / size / type) for objects that
- * live in Alaska's handle-based heap. liballocs stays *handle-agnostic*: this
- * allocator only ever sees raw backing pointers (the kind stackscan's
- * translate-then-index already hands to liballocs). It owns the one contiguous
- * region Alaska mmaps for its sized heap and resolves:
- *
- *   - base/size from Alaska's page table (alaska_object_base / alaska_object_size),
- *   - type   from the recorded allocsite of the object via the normal liballocs
- *            allocsite -> uniqtype machinery (__liballocs_find_allocsite_entry_at).
+ * Alaska's heap allocator (__alaska_heap_allocator: base, size, type) lives in
+ * libalaska. What stays here is the lifetime-policy side: the GC policy seeded
+ * into each object's trailing insert, the manual policy's hijacked hfree, the
+ * GC's pin query, and the free that libalaska's allocator hands back to us.
+ * All of it finds an object's insert from its backing base and Alaska's own
+ * size (alaska_object_size); nothing is recorded per object.
  *
  * The Alaska helpers are weak-imported so liballocs still links/runs when no
- * Alaska runtime is present (queries then simply never route here).
- *
- * Registration is lazy: liballocs deliberately leaves Alaska's heap mmap
- * un-indexed, so the first query for a backing address misses and reaches
- * __alaska_allocator_notify_unindexed_address (below), which claims the
- * containing Alaska page as a bigalloc owned by this allocator. Doing this from
- * liballocs' own query path -- not Alaska's runtime -- avoids the re-entrancy the
- * mmap allocator guards against.
+ * Alaska runtime is present.
  */
 
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
-#include <pthread.h>
 #include <dlfcn.h>
 #include "liballocs_private.h"
 #include "relf.h"   /* fake_dlsym: lock-free symbol lookup (see alaska_resolve_syms) */
 
 /* Alaska runtime exports (rt/liballocs_export.cpp, rt/halloc.cpp). Weak: absent
  * when no Alaska runtime is loaded. */
-extern void          *alaska_object_base(void *backing) __attribute__((weak));
 extern unsigned long  alaska_object_size(void *backing)  __attribute__((weak));
-extern int            alaska_heap_page_extent(void *backing, void **out_base,
-                          unsigned long *out_size) __attribute__((weak));
 extern void          *alaska_translate(void *ptr) __attribute__((weak));
 extern void           alaska_hfree_now(void *ptr) __attribute__((weak));
 extern void          *alaska_heap_start(void) __attribute__((weak));
@@ -46,33 +31,21 @@ extern void			 *alaska_handle_for(void *ptr) __attribute__((weak));
 /* liballocs is LD_PRELOADed, so it is relocated at process start -- BEFORE libalaska
  * is dlopened (as a DT_NEEDED of the first Alaska-transformed .so). Its weak
  * undefined references to the alaska_* symbols above therefore bind to 0 at load and
- * are never fixed up once libalaska later enters the (global) namespace: every
- * `&alaska_object_base` etc. stays NULL and the whole allocator silently disables
- * itself (queries for Alaska backing pointers all abort as "unknown storage"). Fix:
- * resolve the symbols lazily through dlsym(RTLD_DEFAULT) on first use -- by the time
- * any backing pointer is queried, libalaska is loaded and in the global scope. If a
- * weak ref *did* resolve at load (e.g. a non-preload/static link), use it directly. */
-static void          *(*pf_alaska_object_base)(void *);
+ * are never fixed up once libalaska later enters the (global) namespace. Fix:
+ * resolve the symbols lazily on first use. If a weak ref *did* resolve at load
+ * (e.g. a non-preload/static link), use it directly. */
 static unsigned long  (*pf_alaska_object_size)(void *);
-static int            (*pf_alaska_heap_page_extent)(void *, void **, unsigned long *);
 static void          *(*pf_alaska_heap_start)(void);
 static unsigned long  (*pf_alaska_heap_size)(void);
 static void          *(*pf_alaska_translate)(void *);
 static void           (*pf_alaska_hfree_now)(void *);
 static void           *(*pf_alaska_handle_for)(void *);
-/* alaska::is_initialized() -- reads a plain volatile bool, so it is safe to call at
- * any moment (even while libalaska is still loading). Called from HERE (the preload)
- * through a fake_dlsym-resolved pointer -- a direct call, NOT libalaska's lazy PLT --
- * so it can't crash mid-load the way a cross-DSO PLT call inside libalaska would.
- * C++ mangled name of `bool alaska::is_initialized(void)`. */
-static _Bool          (*pf_alaska_is_initialized)(void);
 static _Bool alaska_syms_resolved;
 
 /* Resolve a symbol in the global scope WITHOUT taking the dynamic-linker lock.
- * dlsym() would: liballocs indexes objects as they are loaded, so a metadata query
- * (which reaches this allocator) can fire while ld.so already holds its load lock --
- * re-entering it via dlsym deadlocks/crashes. librunt's fake_dlsym walks the link
- * map directly (and understands ifuncs); it returns (void*)-1 when not found. */
+ * dlsym() would, and these hooks can run while ld.so holds its load lock (or with
+ * Alaska's world stopped). librunt's fake_dlsym walks the link map directly (and
+ * understands ifuncs); it returns (void*)-1 when not found. */
 static void *alaska_lockfree_sym(const char *name)
 {
 	void *s = fake_dlsym(RTLD_DEFAULT, (char *) name);
@@ -82,19 +55,26 @@ static void *alaska_lockfree_sym(const char *name)
 static void alaska_resolve_syms(void)
 {
 	if (alaska_syms_resolved) return;
-	if (!pf_alaska_object_base)      pf_alaska_object_base      = &alaska_object_base      ? alaska_object_base      : alaska_lockfree_sym("alaska_object_base");
 	if (!pf_alaska_object_size)      pf_alaska_object_size      = &alaska_object_size      ? alaska_object_size      : alaska_lockfree_sym("alaska_object_size");
-	if (!pf_alaska_heap_page_extent) pf_alaska_heap_page_extent = &alaska_heap_page_extent ? alaska_heap_page_extent : alaska_lockfree_sym("alaska_heap_page_extent");
 	if (!pf_alaska_heap_start)       pf_alaska_heap_start       = &alaska_heap_start       ? alaska_heap_start       : alaska_lockfree_sym("alaska_heap_start");
 	if (!pf_alaska_heap_size)        pf_alaska_heap_size        = &alaska_heap_size        ? alaska_heap_size        : alaska_lockfree_sym("alaska_heap_size");
 	if (!pf_alaska_translate)        pf_alaska_translate        = &alaska_translate        ? alaska_translate        : alaska_lockfree_sym("alaska_translate");
-	if (!pf_alaska_hfree_now)        pf_alaska_hfree_now        = &alaska_hfree_now         ? alaska_hfree_now         : alaska_lockfree_sym("alaska_hfree_now");
-	if (!pf_alaska_handle_for)        pf_alaska_handle_for        = &alaska_handle_for         ? alaska_handle_for         : alaska_lockfree_sym("alaska_handle_for");
-	if (!pf_alaska_is_initialized)   pf_alaska_is_initialized   = alaska_lockfree_sym("_ZN6alaska14is_initializedEv"); // HACK
-	/* Latch only once the symbols the query path needs are in hand. */
-	if (pf_alaska_object_base && pf_alaska_object_size && pf_alaska_heap_page_extent
-			&& pf_alaska_is_initialized)
+	if (!pf_alaska_hfree_now)        pf_alaska_hfree_now        = &alaska_hfree_now        ? alaska_hfree_now        : alaska_lockfree_sym("alaska_hfree_now");
+	if (!pf_alaska_handle_for)       pf_alaska_handle_for       = &alaska_handle_for       ? alaska_handle_for       : alaska_lockfree_sym("alaska_handle_for");
+	/* Latch only once the symbols the hooks need are in hand. */
+	if (pf_alaska_object_size && pf_alaska_translate)
 		alaska_syms_resolved = 1;
+}
+
+/* libalaska's allocator, once an object defining it is loaded; NULL before. A
+ * miss is not remembered: every load notification looks again until it is found. */
+struct allocator *__liballocs_alaska_heap_allocator_found;
+void __liballocs_alaska_notice_load(void)
+{
+	if (__atomic_load_n(&__liballocs_alaska_heap_allocator_found, __ATOMIC_RELAXED)) return;
+	struct allocator *a = &__alaska_heap_allocator ? &__alaska_heap_allocator
+		: alaska_lockfree_sym("__alaska_heap_allocator");
+	if (a) __atomic_store_n(&__liballocs_alaska_heap_allocator_found, a, __ATOMIC_RELAXED);
 }
 
 #ifdef LIFETIME_POLICIES
@@ -105,134 +85,12 @@ _Static_assert(sizeof(struct insert) == 8,
 #endif
 
 /* ------------------------------------------------------------------------- */
-/* Per-object side table.                                                    */
+/* Lifetime policies, driven by the Alaska runtime.                          */
 /*                                                                           */
-/* Alaska objects carry no liballocs trailer, so we keep per-object metadata  */
-/* in a side table: the allocation site (caller PC, for typing) and the        */
-/* caller's *requested* size (so get_info reports the exact size, not Alaska's */
-/* rounded-up size class -- giving exact heap-array lengths, mirroring the     */
-/* generic-malloc padding mechanism). Populated/cleared from the halloc/hfree  */
-/* path (__liballocs_notify_alaska_*).                                         */
-/*                                                                           */
-/* The table is keyed by the object's identity, not by where it is. Alaska    */
-/* moves objects: compaction slides them within a page, and hrealloc gives a  */
-/* handle new backing. Each move keeps the handle and changes the backing     */
-/* base, so a record keyed by base was lost at the first move (the object fell */
-/* back to no type and the slot's size). Keyed by handle, it needs no telling. */
-/* The handle is only a key here -- liballocs never dereferences it -- and an  */
-/* object without one (a huge object, which never moves) is keyed by base.    */
-/* Every entry point below still takes the backing base.                      */
-/* ------------------------------------------------------------------------- */
-
-#define ALASKA_SITE_TABLE_BITS 16
-#define ALASKA_SITE_TABLE_SIZE (1u << ALASKA_SITE_TABLE_BITS)
-#define ALASKA_SITE_TABLE_MASK (ALASKA_SITE_TABLE_SIZE - 1)
-
-struct alaska_site_entry
-{
-	void *key;         /* alaska_object_key() of the object; NULL == empty slot */
-	const void *site;  /* recorded allocation site (caller PC) */
-	unsigned long size; /* caller-requested size in bytes (may be 0: halloc(0)) */
-};
-
-static struct alaska_site_entry alaska_site_table[ALASKA_SITE_TABLE_SIZE];
-static pthread_mutex_t alaska_site_lock = PTHREAD_MUTEX_INITIALIZER;
-
-/* The key of the object at backing base `base`: its handle when it has one
- * (the handle with offset 0, which is the same however far the object has
- * moved), else the base itself. Takes no lock, so it is safe wherever the
- * notifications are made, including the in-barrier reclaim. Must be asked while
- * the object is live: once its slot is freed there is no handle to find. */
-static void *alaska_object_key(void *base)
-{
-	alaska_resolve_syms();
-	void *handle = pf_alaska_handle_for ? pf_alaska_handle_for(base) : NULL;
-	return handle ? handle : base;
-}
-
-static unsigned alaska_site_hash(void *key)
-{
-	/* Handles differ in their middle bits (the handle id), bases in the low
-	 * ones within a page; mix both down. Fibonacci hashing keeps the
-	 * linear-probe clusters short. */
-	uintptr_t x = (uintptr_t) key;
-	x ^= x >> 21;
-	x *= 0x9E3779B97F4A7C15ull;
-	return (unsigned) (x >> (64 - ALASKA_SITE_TABLE_BITS)) & ALASKA_SITE_TABLE_MASK;
-}
-
-void __alaska_allocator_record_object(void *base, const void *site, unsigned long size)
-{
-	if (!base) return;
-	void *key = alaska_object_key(base);
-	pthread_mutex_lock(&alaska_site_lock);
-	unsigned h = alaska_site_hash(key);
-	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
-	{
-		struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
-		if (e->key == NULL || e->key == key)
-		{
-			e->key = key;
-			e->site = site;
-			e->size = size;
-			pthread_mutex_unlock(&alaska_site_lock);
-			return;
-		}
-	}
-	/* Table full: drop the record. get_info degrades to type=NULL and the
-	 * (rounded-up) size class. */
-	pthread_mutex_unlock(&alaska_site_lock);
-}
-
-void __alaska_allocator_forget_object(void *base)
-{
-	if (!base) return;
-	void *key = alaska_object_key(base);
-	pthread_mutex_lock(&alaska_site_lock);
-	unsigned h = alaska_site_hash(key);
-	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
-	{
-		struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
-		if (e->key == NULL) break;       /* end of probe chain */
-		if (e->key == key) { e->key = NULL; e->site = NULL; e->size = 0; break; }
-	}
-	pthread_mutex_unlock(&alaska_site_lock);
-}
-
-/* Look up the object at base; on hit fill *out_site/*out_size and return 1,
- * else return 0. */
-static _Bool alaska_lookup_object(void *base, const void **out_site, unsigned long *out_size)
-{
-	_Bool found = 0;
-	void *key = alaska_object_key(base);
-	pthread_mutex_lock(&alaska_site_lock);
-	unsigned h = alaska_site_hash(key);
-	for (unsigned i = 0; i < ALASKA_SITE_TABLE_SIZE; ++i)
-	{
-		struct alaska_site_entry *e = &alaska_site_table[(h + i) & ALASKA_SITE_TABLE_MASK];
-		if (e->key == NULL) break;
-		if (e->key == key)
-		{
-			if (out_site) *out_site = e->site;
-			if (out_size) *out_size = e->size;
-			found = 1;
-			break;
-		}
-	}
-	pthread_mutex_unlock(&alaska_site_lock);
-	return found;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Allocation-site capture, driven by the Alaska runtime.                    */
-/*                                                                           */
-/* allocscc instruments each halloc call site to stash the caller PC in       */
-/* liballocs' __current_allocsite TLS before calling halloc -- but Alaska      */
-/* allocates from its own heap, so the libc-malloc hook that would normally    */
-/* consume __current_allocsite never fires. Instead, Alaska's halloc/hfree     */
-/* call these hooks (weakly, so it builds without liballocs); we read the      */
-/* pending allocsite and bind it to the object's backing base. get_info then   */
-/* resolves the type through the ordinary allocsite -> uniqtype table.         */
+/* Alaska's halloc calls __liballocs_notify_alaska_alloc (weakly, so it       */
+/* builds without liballocs) for each new object; we seed its trailing insert */
+/* with the GC policy. libalaska writes the object's type into the same       */
+/* insert afterwards, keeping these bits.                                    */
 /* ------------------------------------------------------------------------- */
 
 #ifdef LIFETIME_POLICIES
@@ -271,52 +129,33 @@ static int alaska_ensure_gc_policy(void)
 
 void __liballocs_notify_alaska_alloc(void *backing_base, unsigned long requested_size)
 {
-	/* __current_allocsite is the pending halloc site (may be NULL for an
-	 * un-instrumented caller); record the object either way so the exact
-	 * requested size is still available even when the type isn't. */
+	(void) requested_size;
 	if (!backing_base) return;
-	__alaska_allocator_record_object(backing_base, __current_allocsite, requested_size);
 #ifdef LIFETIME_POLICIES
 	/* Seed the trailing insert with the GC lifetime policy only; the manual policy
 	 * is attached on demand through the liballocs API (__liballocs_attach_lifetime_
 	 * policy / the ss_attach_manual_policy wrapper). The GC bit keeps the mask
 	 * non-empty so a later manual detach (the hijacked hfree) never trips liballocs'
-	 * free-on-empty path; the native Alaska GC is the sole performer of the free. */
+	 * free-on-empty path; the native Alaska GC is the sole performer of the free.
+	 * Only the policy bits are set: the rest of the insert is libalaska's. The slot
+	 * may be recycled, so the bits are set, not or'd: a former occupant's are gone. */
 	int gcid = alaska_ensure_gc_policy();
 	struct insert *ins = gcid ? alaska_lifetime_insert(backing_base) : NULL;
-	if (ins)
-	{
-		memset(ins, 0, sizeof *ins);
-		ins->common.lifetime_policies = LIFETIME_POLICY_FLAG(gcid);
-	}
+	if (ins) ins->common.lifetime_policies = LIFETIME_POLICY_FLAG(gcid);
 #endif
 }
 
-/* A handle was resized and kept: hrealloc() gave it a new backing, of
- * `requested_size` bytes, at `new_base` (which may be `old_base`). The record is
- * keyed by the handle, so it is already the object's; only its size changes.
- * Nothing is done to the trailing insert: Alaska carries it across with the
- * data, lifetime policies and all, which is the point of keeping the handle.
- *
- * `old_base` is not looked at. Its slot is free by now, and may already be some
- * other object's: the record found or dropped through it would be that one's.
- *
- * The object takes the realloc site's type, as a malloc chunk does on realloc,
- * when that site has one. A site that says nothing -- `hrealloc(p, 1024)`, or a
- * caller that allocscc did not instrument -- leaves the object the type it had. */
+/* Kept for Alaska runtimes that still call them. The insert moves with the data
+ * on hrealloc, and libalaska deletes a huge object's bigalloc itself. */
 void __liballocs_notify_alaska_realloc(void *old_base, void *new_base,
 	unsigned long requested_size)
 {
-	(void) old_base;
-	if (!new_base) return;
-	const void *site = __current_allocsite;
-	if (site)
-	{
-		struct allocsite_entry *entry = __liballocs_find_allocsite_entry_at(site);
-		if (!entry || !entry->uniqtype) site = NULL;
-	}
-	if (!site) alaska_lookup_object(new_base, &site, NULL);
-	__alaska_allocator_record_object(new_base, site, requested_size);
+	(void) old_base; (void) new_base; (void) requested_size;
+}
+
+void __liballocs_notify_alaska_free(void *backing_base)
+{
+	(void) backing_base;
 }
 
 /* Is `base` a huge object? Huge objects live in their own mmap, outside Alaska's
@@ -331,126 +170,10 @@ static _Bool alaska_is_huge_base(void *base)
 	return b < start || b >= start + pf_alaska_heap_size();
 }
 
-void __liballocs_notify_alaska_free(void *backing_base)
-{
-	__alaska_allocator_forget_object(backing_base);
-	/* A huge object's backing mmap is handed back to the OS by Alaska right after
-	 * this call (hfree -> huge_allocator.free -> munmap). The bigalloc we lazily
-	 * claimed over that region (see __alaska_allocator_notify_unindexed_address)
-	 * is NOT torn down by liballocs' munmap path -- that only deletes bigallocs
-	 * owned by the mmap allocator, and this one is owned by __alaska_heap_allocator
-	 * -- so it would dangle over an address the kernel may reissue to an unrelated
-	 * mapping. Delete it here. Sized-heap pages are deliberately left claimed: that
-	 * reservation is permanent and its pages are recycled within Alaska. */
-	if (alaska_is_huge_base(backing_base))
-	{
-		struct big_allocation *b =
-			__lookup_bigalloc_from_root(backing_base, &__alaska_heap_allocator, NULL);
-		if (b) __liballocs_delete_bigalloc_at(b->begin, &__alaska_heap_allocator);
-	}
-}
-
-/* ------------------------------------------------------------------------- */
-/* Re-entrancy guard.                                                        */
-/*                                                                           */
-/* Querying Alaska for an object's base/size can make Alaska allocate (grow   */
-/* its page table, lazily create a thread cache, ...). Those allocations are  */
-/* hooked by liballocs and trigger fresh metadata queries which, for an       */
-/* un-indexed Alaska address, would re-enter this allocator -- an unbounded   */
-/* recursion (stack overflow). While we are talking to Alaska we therefore    */
-/* short-circuit any nested entry: the nested query simply reports the address */
-/* as not-ours, exactly like liballocs' mmap allocator skips libalaska maps.  */
-/* ------------------------------------------------------------------------- */
-static __thread int in_alaska_allocator;
-
-/* ------------------------------------------------------------------------- */
-/* The allocator vtable.                                                     */
-/* ------------------------------------------------------------------------- */
-
-static liballocs_err_t get_info(void *obj, struct big_allocation *maybe_bigalloc,
-	struct uniqtype **out_type, void **out_base,
-	unsigned long *out_size, const void **out_site)
+/* libalaska's __alaska_heap_allocator.free. NOT to be confused with hfree. */
+void __liballocs_alaska_lifetime_free(struct allocated_chunk *start)
 {
 	alaska_resolve_syms();
-	if (!pf_alaska_object_base || !pf_alaska_object_size || in_alaska_allocator
-			|| !pf_alaska_is_initialized || !pf_alaska_is_initialized())
-	{
-		return &__liballocs_err_unindexed_heap_object;
-	}
-	in_alaska_allocator = 1;
-
-	liballocs_err_t err = NULL;
-	void *base = pf_alaska_object_base(obj);
-	if (!base)
-	{
-		/* Not in Alaska's sized heap (e.g. a huge object in a separate mmap). */
-		++__liballocs_aborted_unindexed_heap;
-		err = &__liballocs_err_unindexed_heap_object;
-		goto out;
-	}
-	/* Prefer the caller's recorded *requested* size (exact array lengths); fall
-	 * back to Alaska's rounded-up size class for un-recorded objects. A recorded
-	 * size of zero is an answer like any other: it is what halloc(0) asked for,
-	 * and the object is an empty array, as malloc(0)'s is. */
-	const void *site = NULL;
-	unsigned long rec_size = 0;
-	_Bool recorded = alaska_lookup_object(base, &site, &rec_size);
-	unsigned long size;
-	if (recorded) size = rec_size;
-	else
-	{
-		size = pf_alaska_object_size(base);
-#ifdef LIFETIME_POLICIES
-		/* Alaska's size is the slot's, and the slot ends in our own insert (see
-		 * alaska_lifetime_insert). Those bytes are not the object's: reported as
-		 * such, a client that takes the size for an array's extent reads the
-		 * lifetime-policy mask as elements and, writing them, destroys it. */
-		if (size >= sizeof (struct insert)) size -= sizeof (struct insert);
-#endif
-	}
-
-	if (out_base) *out_base = base;
-	if (out_size) *out_size = size;
-	if (out_site) *out_site = site;
-
-	if (out_type)
-	{
-		struct uniqtype *t = NULL;
-		if (site)
-		{
-			struct allocsite_entry *entry = __liballocs_find_allocsite_entry_at(site);
-			t = entry ? entry->uniqtype : NULL;
-			if (!t && !__liballocs_addrlist_contains(
-					&__liballocs_unrecognised_heap_alloc_sites, (void*) site))
-			{
-				__liballocs_addrlist_add(&__liballocs_unrecognised_heap_alloc_sites,
-					(void*) site);
-			}
-		}
-		*out_type = t;
-		if (!t)
-		{
-			++__liballocs_aborted_unrecognised_allocsite;
-			err = &__liballocs_err_unrecognised_alloc_site;
-		}
-	}
-out:
-	in_alaska_allocator = 0;
-	return err;
-}
-
-static unsigned long get_size(void *obj)
-{
-	alaska_resolve_syms();
-	if (!pf_alaska_object_base || !pf_alaska_object_size) return 0;
-	void *base = pf_alaska_object_base(obj);
-	return base ? pf_alaska_object_size(base) : 0;
-}
-
-
-// NOT to be confused with hfree
-static void alaska_free(struct allocated_chunk *start)
-{
 	if(pf_alaska_translate && pf_alaska_hfree_now) {
 		if (alaska_is_huge_base(start)) {
 			pf_alaska_hfree_now(start);
@@ -470,7 +193,7 @@ static void alaska_free(struct allocated_chunk *start)
 			if(5 <= __liballocs_debug_level) {
 				debug_printf(0, "alaska_free called for chunk at %p\n", (void *) start);
 			} else {
-				void *handle = pf_alaska_handle_for(start);
+				void *handle = pf_alaska_handle_for ? pf_alaska_handle_for(start) : NULL;
 				debug_printf(0, "DEBUG MODE WARNING: alaska_free called for handle %p -> %p\n", (void *) handle, (void *) start);
 				// alaska_hfree_now(handle); // HACK: This really shouldn't be triggered on debug level. 
 				
@@ -481,86 +204,6 @@ static void alaska_free(struct allocated_chunk *start)
 			abort();
 	}
 
-}
-
-struct allocator __alaska_heap_allocator = {
-	.name = "alaska",
-	.min_alignment = 16, /* Alaska aligns allocations to 16 bytes (AlignedSize). */
-	/* NOT cacheable: Alaska's GC compacts/relocates objects, so a cached
-	 * base/size would go stale after a collection. */
-	.is_cacheable = 0,
-	.get_info = get_info,
-	.get_size = get_size,
-	.free = alaska_free,
-};
-
-/* ------------------------------------------------------------------------- */
-/* Lazy region claim, driven by liballocs' own query path.                   */
-/*                                                                           */
-/* liballocs deliberately does NOT index Alaska's heap mmap (its mmap         */
-/* allocator skips libalaska-made mappings to avoid an init-time re-entrancy  */
-/* loop), so there is no bigalloc covering backing pointers until we make one.*/
-/* When a query for an un-indexed address arrives, __liballocs_get_alloc_info */
-/* calls __liballocs_notify_unindexed_address, which dispatches here. We claim */
-/* the containing Alaska page (2 MiB) as a bigalloc owned by this allocator    */
-/* and return 1; the query then retries and routes to get_info. Doing this at */
-/* query time -- not from Alaska's runtime context -- keeps us clear of the    */
-/* re-entrancy the mmap allocator guards against. Page-granular claims also    */
-/* stay well under liballocs' max-bigalloc size (~4 GiB < Alaska's 8 GiB heap).*/
-/* ------------------------------------------------------------------------- */
-
-_Bool __alaska_allocator_notify_unindexed_address(const void *ptr)
-{
-	alaska_resolve_syms();
-	if (!pf_alaska_heap_page_extent) return 0;     /* no Alaska runtime loaded */
-	/* The Alaska runtime may not be up yet: libalaska's symbols enter the link map
-	 * (so fake_dlsym resolves them) the moment it is mapped, but its Runtime/heap are
-	 * constructed later. Calling any heap-touching accessor before then crashes -- and
-	 * liballocs reaches here while libalaska's own segments are still being mmap'd.
-	 * is_initialized() only reads a volatile bool, so it is safe in that window. */
-	if (!pf_alaska_is_initialized || !pf_alaska_is_initialized()) return 0;
-
-	/* liballocs calls us for EVERY unindexed mmap -- library segments, the Python
-	 * heap, anything. Only addresses inside Alaska's reserved sized heap are ours;
-	 * gate on that range up front. This both (a) avoids page_extent's huge-object
-	 * path, which is not robust to arbitrary non-Alaska addresses (it crashed on a
-	 * library mapping), and (b) covers the still-initialising window: heap_start() is
-	 * is_initialized()-gated, returning NULL until the heap is reserved. (Huge Alaska
-	 * objects, which live outside the sized heap, are not claimed here -- acceptable:
-	 * they are rare and simply fall back to "unknown storage".) */
-	{
-		void *hs = pf_alaska_heap_start ? pf_alaska_heap_start() : NULL;
-		unsigned long hz = pf_alaska_heap_size ? pf_alaska_heap_size() : 0;
-		if (!hs || (uintptr_t) ptr < (uintptr_t) hs
-				|| (uintptr_t) ptr >= (uintptr_t) hs + hz)
-			return 0;
-	}
-	/* Don't recurse: a nested query raised while we are already talking to
-	 * Alaska (e.g. Alaska allocating page-table nodes) -- or while we create the
-	 * bigalloc below -- is not ours to claim. Hold the guard across the whole
-	 * handler so any such nested entry short-circuits. */
-	if (in_alaska_allocator) return 0;
-	in_alaska_allocator = 1;
-
-	_Bool ret = 0;
-	void *page_base = NULL;
-	unsigned long page_size = 0;
-	if (pf_alaska_heap_page_extent((void *) ptr, &page_base, &page_size))
-	{
-		/* Already claimed (e.g. by an earlier query into the same page)? Then the
-		 * leaf lookup simply hadn't been retried yet; report success. */
-		if (__lookup_deepest_bigalloc(ptr)) ret = 1;
-		else ret = (NULL != __liballocs_new_bigalloc(
-			page_base,
-			(size_t) page_size,
-			NULL, /* allocator_private */
-			NULL, /* allocator_private_free */
-			NULL, /* maybe_parent -- top-level; Alaska pages are page-aligned */
-			&__alaska_heap_allocator));
-	}
-
-	in_alaska_allocator = 0;
-	return ret;
 }
 
 #ifdef LIFETIME_POLICIES
@@ -602,7 +245,7 @@ void hfree(void *ptr)
 		void *base = pf_alaska_translate(ptr);
 		if (base != ptr && base)
 		{
-			// We don't protect ourselves from wild hfrees. Calling pf_alaska_object_base(base) to check might be smart
+			// We don't protect ourselves from wild hfrees.
 			__liballocs_detach_lifetime_policy(MANUAL_DEALLOCATION_POLICY, base);
 		}
 	} else {
