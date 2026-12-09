@@ -187,7 +187,19 @@ void *mmap(void *addr, size_t length, int prot, int flags,
 	/* We always nudge, even for mmaps we do ourselves. This is because 
 	 * the nudge function implements some global placement policy that even
 	 * our memtables must adhere to. As in the trap path, the mapping change
-	 * and its bookkeeping are atomic under the pageindex lock. */
+	 * and its bookkeeping are atomic under the pageindex lock. Objects that
+	 * asked not to be indexed get a plain mmap, with no lock taken. */
+	if (__mmap_allocator_is_excluded_caller(__builtin_return_address(0)))
+	{
+		void *ret = raw_mmap(addr, length, prot, flags, fd, offset);
+		if (MMAP_RETURN_IS_ERROR(ret))
+		{
+			errno = -(int) (size_t) ret;
+			ret = MAP_FAILED;
+		}
+		else __mmap_allocator_note_excluded_mapping(ret, length);
+		return ret;
+	}
 	__liballocs_lock();
 	if (&__liballocs_nudge_mmap)
 	{
@@ -269,10 +281,60 @@ void *mmap(void *addr, size_t length, int prot, int flags,
 void *mmap64(void *addr, size_t length, int prot, int flags,
                   int fd, off_t offset) __attribute__((alias("mmap")));
 
+/* Only so that objects that asked not to be seen get a plain munmap, with no
+ * lock taken: on the trap path, a call through libc looks like libc's. Others
+ * get what the trap path would do. */
+#undef munmap
+int munmap(void *addr, size_t length)
+{
+	if (__mmap_allocator_is_excluded_caller(__builtin_return_address(0)))
+	{
+		int ret = raw_munmap(addr, length);
+		if (ret < 0) { errno = -ret; return -1; }
+		__mmap_allocator_forget_excluded_mapping(addr, length);
+		return ret;
+	}
+	__liballocs_lock();
+	int ret = raw_munmap(addr, length);
+	if (ret == 0 && __liballocs_systrap_is_initialized) // too early? see mmap()
+	{
+		__mmap_allocator_notify_munmap(addr, length, __builtin_return_address(0));
+	}
+	__liballocs_unlock();
+	if (ret < 0) { errno = -ret; return -1; }
+	return ret;
+}
+
 void *mremap(void *old_addr, size_t old_size, size_t new_size, int mremap_flags, ... /* void *new_address */)
 {
 	static void *(*orig_mremap)(void *, size_t, size_t, int, ...);
 	va_list ap;
+	void *requested_new_addr = MAP_FAILED;
+	if (mremap_flags & MREMAP_FIXED)
+	{
+		va_start(ap, mremap_flags);
+		requested_new_addr = va_arg(ap, void *);
+		va_end(ap);
+	}
+	/* As in mmap(): plain, unlocked, and not through libc, whose trapped call
+	 * we couldn't tell from libc's own. Before the dlsym, which can lock. */
+	if (__mmap_allocator_is_excluded_caller(__builtin_return_address(0)))
+	{
+		void *ret = raw_mremap(old_addr, old_size, new_size, mremap_flags,
+			(mremap_flags & MREMAP_FIXED) ? requested_new_addr : NULL);
+		if (MMAP_RETURN_IS_ERROR(ret))
+		{
+			errno = -(int) (size_t) ret;
+			ret = MAP_FAILED;
+		}
+		else
+		{
+			if (!(mremap_flags & /*MREMAP_DONTUNMAP*/ 4))
+				__mmap_allocator_forget_excluded_mapping(old_addr, old_size);
+			__mmap_allocator_note_excluded_mapping(ret, new_size);
+		}
+		return ret;
+	}
 	if (!orig_mremap)
 	{
 		orig_mremap = dlsym(RTLD_NEXT, "mremap");
@@ -283,14 +345,6 @@ void *mremap(void *old_addr, size_t old_size, size_t new_size, int mremap_flags,
 	{
 		//write_string("Too early for us to call mremap()!\n");
 		//abort();
-	}
-	
-	void *requested_new_addr = MAP_FAILED;
-	if (mremap_flags & MREMAP_FIXED)
-	{
-		va_start(ap, mremap_flags);
-		requested_new_addr = va_arg(ap, void *);
-		va_end(ap);
 	}
 
 	if (&__liballocs_nudge_mmap)

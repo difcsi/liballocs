@@ -480,9 +480,6 @@ void __mmap_allocator_notify_munmap(void *addr, size_t length, void *caller);
  * page lazily when a query for an un-indexed backing address arrives; the halloc
  * index path records/forgets per-object allocsites for type resolution. */
 _Bool __alaska_allocator_notify_unindexed_address(const void *ptr);
-/* True if `caller` (a PC) lies in the Alaska runtime's loaded object; lets the mmap
- * allocator skip indexing mappings the runtime makes for its own use. */
-_Bool __alaska_is_runtime_caller(const void *caller);
 void __alaska_allocator_record_object(void *base, const void *site, unsigned long size);
 void __alaska_allocator_forget_object(void *base);
 /* Called by Alaska's halloc/hfree (weakly) with an object's backing base (and,
@@ -493,6 +490,11 @@ void __liballocs_notify_alaska_free(void *backing_base);
 void __liballocs_notify_alaska_realloc(void *old_base, void *new_base, unsigned long requested_size);
 
 _Bool __mmap_allocator_is_initialized(void) __attribute__((visibility("hidden")));
+/* True if `caller` lies in an object that asked us not to see its mappings. Takes no lock. */
+_Bool __mmap_allocator_is_excluded_caller(const void *caller) __attribute__((visibility("hidden")));
+/* An excluded object mapped or unmapped this; before init, our /proc scan must know. */
+void __mmap_allocator_note_excluded_mapping(void *begin, size_t length) __attribute__((visibility("hidden")));
+void __mmap_allocator_forget_excluded_mapping(void *begin, size_t length) __attribute__((visibility("hidden")));
 _Bool __mmap_allocator_notify_unindexed_address(const void *ptr);
 struct mapping_entry;
 struct mapping_sequence;
