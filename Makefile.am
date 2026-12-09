@@ -123,6 +123,7 @@ libsystrap_libdir := $(libsystrap)/build/$(shell uname -m)
 librunt_libdir := $(librunt)/build/$(if $(DEBUG),debug,opt)-$(shell uname -m)
 tools_dumpsyscalls_LDFLAGS = -L$(libsystrap_libdir) -lsystrap \
  -Wl,--defsym,__wrap___runt_files_notify_load=__runt_files_notify_load \
+ -Wl,--defsym,__wrap___runt_files_metadata_by_addr=__runt_files_metadata_by_addr \
  -L$(librunt_libdir) -lrunt
 
 pkgtools_LTLIBRARIES = tools/gold-plugin.la
