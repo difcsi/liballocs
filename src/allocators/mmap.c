@@ -1730,8 +1730,9 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 	if (out_type) *out_type = NULL;
 	if (out_base) *out_base = b->begin;
 	if (out_size) *out_size = (char*) b->end - (char*) b->begin;
-	if (out_site) *out_site = ((struct mapping_sequence *) b->allocator_private)->
-		mappings[0].caller; // bit of a HACK: just use the first one in the seq
+	// a bigalloc made over its own mapping by an object we don't watch has no seq
+	if (out_site) *out_site = b->allocator_private ? ((struct mapping_sequence *) b->allocator_private)->
+		mappings[0].caller : NULL; // bit of a HACK: just use the first one in the seq
 	
 	// success
 	return NULL;
