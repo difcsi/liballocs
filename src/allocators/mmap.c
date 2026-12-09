@@ -925,6 +925,8 @@ void __mmap_allocator_notify_mmap(void *mapped_addr, void *requested_addr, size_
 		int prot, int flags, int fd, off_t offset, void *caller)
 {
 	char filename_buf[PATH_MAX + 64];
+	/* Maybe an object being loaded: libalaska may be worth looking for again. */
+	if (!(flags & MAP_ANONYMOUS)) __alaska_allocator_notify_file_mapped();
 	do_mmap(mapped_addr, requested_addr, length, prot, flags,
 		filename_for_fd(fd, filename_buf, sizeof filename_buf), fd, offset, caller, "mmap");
 }
