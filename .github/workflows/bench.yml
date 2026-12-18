@@ -1,0 +1,207 @@
+name: bench
+
+
+on:
+  schedule:
+    - cron: '17 2 * * 0'
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: repository to measure
+        default: stephenrkell/liballocs
+      ref:
+        description: branch, tag or commit to measure
+        default: master
+      setting:
+        description: run.sh setting (paper runs are done by hand, see bench/README.md)
+        type: choice
+        options: [ ci, test ]
+        default: ci
+      force:
+        description: run even if this commit was measured with this harness already
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+
+# SPEC CPU2017 on a liballocs tree, on the self-hosted runner on er-colo-inf01 (see ci.yml). Weekly runs
+# measure the upstream master tip; dispatched runs are recorded but never used as the baseline.
+# Results accumulate in /bench/results; /bench/scratch/run holds SPEC binaries, so it is never uploaded
+# and always removed; /bench/cache keeps SPEC binaries on purpose: never archive, upload or share it.
+# A run whose repo, ref, commit, setting and harness (bench/spec + CI image) are already in the history
+# is skipped, unless dispatched with force.
+jobs:
+  bench:
+    runs-on: [self-hosted, liballocs]
+    container:
+      image: localhost:5000/liballocs-ci:1
+      volumes:
+        - /usr/local/src/spec-cpu2017:/usr/local/src/spec-cpu2017:ro
+        - /home/zoltan/opt/liballocs-bench:/bench
+    timeout-minutes: 600
+    env:
+      BENCH_CORE: 5
+      REPO: ${{ inputs.repo || 'stephenrkell/liballocs' }}
+      REF: ${{ inputs.ref || 'master' }}
+      SETTING: ${{ inputs.setting || 'ci' }}
+      HISTORY: /bench/results/liballocs.jsonl
+      BENCH_CACHE: /bench/cache     # run.sh's build cache (~/opt/liballocs-bench/cache on the host)
+      BENCH_CACHE_LABELS: base cil  # an allocs build is never reused here: its key changes every run
+      BENCH_THRESHOLD: "0.08"       # calibrated 2026-12-07 (on a debug build by mistake; to redo): bench/spread.py over ten ci runs, see bench/README.md
+    steps:
+      - name: Checkout bench scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      
+      # resolve the measured commit before cloning anything; skip=false is what lets every later step run,
+      # so a failure here (bad repo/ref, unknown ref) runs nothing but the clean-up and the job is red.
+      # REPO/REF are dispatch inputs: never echoed before unchanged.py has validated them
+      - name: Decide whether to run
+        id: decide
+        env:
+          FORCE: ${{ inputs.force }}
+          SCHEDULED: ${{ github.event_name == 'schedule' }}
+        run: |
+          python3 bench/unchanged.py --validate --repo="$REPO" --ref="$REF" ||
+              { echo "::error::invalid repo or ref input"; exit 1; }
+          refs=
+          if ! printf '%s\n' "$REF" | grep -Eqx '[0-9a-fA-F]{40}'; then
+              refs=$(git ls-remote "https://github.com/$REPO" "$REF") ||
+                  { echo "::error::cannot list the refs of $REPO"; exit 1; }
+          fi
+          sha=$(printf '%s\n' "$refs" | python3 bench/unchanged.py --resolve "$REF") ||
+              { echo "::error::$REPO has no branch or tag '$REF'"; exit 1; }
+          git config --global --add safe.directory '*'
+          harness="$(git rev-parse HEAD:bench/spec)+${CI_IMAGE_BUILT:-unknown}"
+          set --; if [ "$SCHEDULED" = true ]; then set -- --scheduled; fi
+          rc=0; line=$(python3 bench/unchanged.py "$HISTORY" --repo="$REPO" --ref="$REF" --commit="$sha" \
+              --setting="$SETTING" --harness="$harness" "$@") || rc=$?
+          # 1 is "changed" only with its line; anything else is an error, not a reason to run
+          case "$rc:$line" in
+              "0:unchanged since "*|"1:changed: "*) ;;
+              *) echo "::error::unchanged.py failed (exit $rc)"; exit 1;;
+          esac
+          echo "$REPO $REF = $sha, harness $harness: $line"
+          skip=false
+          if [ "$rc" = 0 ] && [ "$FORCE" != true ]; then
+              skip=true; echo "Skipped: $line" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" = 0 ]; then
+              echo "Forced: $line" >> "$GITHUB_STEP_SUMMARY"
+          else
+              echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          { echo "sha=$sha"; echo "harness=$harness"; echo "skip=$skip"; } >> "$GITHUB_OUTPUT"
+      
+      - name: Checkout measured tree with submodules
+        if: steps.decide.outputs.skip == 'false'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.REPO }}
+          ref: ${{ steps.decide.outputs.sha }}
+          path: tree
+          submodules: recursive
+          persist-credentials: false
+      
+      # the runner keeps its checkout between runs, so start from clean submodules too;
+      # uid 1003 doesn't own the checkout, so git needs telling it is safe
+      - name: Clean submodules
+        if: steps.decide.outputs.skip == 'false'
+        working-directory: tree
+        run: |
+          git config --global --add safe.directory '*'
+          git submodule foreach --recursive -q 'git clean -ffdxq && git reset -q --hard'
+      
+      # a failed build is recorded as such, not fatal. A failed build is tried once more, incrementally:
+      # the tree has a known make -j race in a submodule, and a flaky race must not become a failed build.
+      # sh -e ignores errors inside a function called left of ||, hence the && chain
+      - name: Build tree
+        id: build
+        if: steps.decide.outputs.skip == 'false'
+        continue-on-error: true
+        working-directory: tree
+        run: |
+          build () {
+              make -C contrib -j $(nproc) &&
+              . contrib/env.sh &&
+              ./autogen.sh &&
+              ./configure &&
+              make -j $(nproc)
+          }
+          build || { echo "build failed once, retrying"; build; }
+      
+      # a crashed harness still reaches collect. runcpu's console dumps failed commands' output and
+      # environment, so it goes to /bench/scratch/run.log (mode 600); the log shows only spec/logfilter.sh's lines
+      - name: Run benchmarks
+        id: run
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          rc=0; mkdir -p /bench/scratch
+          (umask 077; : > /bench/scratch/run.log) && chmod 600 /bench/scratch/run.log
+          # runcpu dumps failed commands' environment into run.log, which stays on /bench: keep the runner's
+          # tokens and service URLs out (run steps normally get none of them; unsetting an absent one is a no-op)
+          env -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_RESULTS_URL \
+              -u ACTIONS_CACHE_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+              bench/spec/run.sh "$SETTING" "$PWD/tree" /bench/scratch/run > /bench/scratch/run.log 2>&1 || rc=$?
+          bench/spec/logfilter.sh < /bench/scratch/run.log || true
+          echo "run.sh exited $rc"
+          exit $rc
+      
+      # !cancelled(), not always(): a cancelled or timed-out run must not leave a record (it would count as
+      # measured); a failed build or run.sh is continue-on-error, so it still gets here and is recorded,
+      # a failed run.sh as harness_run failed, which counts as not measured
+      - name: Collect results
+        id: collect
+        if: ${{ !cancelled() && steps.decide.outputs.skip == 'false' }}
+        env:
+          SCHEDULED: ${{ github.event_name == 'schedule' }}
+          BUILT: ${{ steps.build.outcome == 'success' }}
+          RUN_FAILED: ${{ steps.run.outcome == 'failure' }}
+          SHA: ${{ steps.decide.outputs.sha }}
+          HARNESS: ${{ steps.decide.outputs.harness }}
+        # no record without a measured commit (the tree checkout failed: an infrastructure error)
+        run: |
+          commit=$(git -C tree rev-parse HEAD)
+          [ "$commit" = "$SHA" ] || { echo "::error::tree is at $commit, not the resolved $SHA"; exit 1; }
+          set --
+          [ "$SCHEDULED" = true ] || set -- "$@" --dispatch
+          [ "$BUILT" = true ] || set -- "$@" --tree-build-failed
+          [ "$RUN_FAILED" != true ] || set -- "$@" --run-failed
+          mkdir -p "$(dirname "$HISTORY")"
+          python3 bench/collect.py --out-dir /bench/scratch/run --repo "$REPO" --ref "$REF" \
+              --commit "$SHA" --setting "$SETTING" --core "$BENCH_CORE" --harness "$HARNESS" \
+              "$@" --append "$HISTORY"
+      
+      # this step's status is the job's: red on a regression in a scheduled ci run (others are informational);
+      # export, publishing and clean-up still run after it
+      - name: Check results
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        run: python3 bench/check.py "$HISTORY" --alert --threshold "$BENCH_THRESHOLD" --summary "$GITHUB_STEP_SUMMARY"
+      
+      - name: Export for dashboard
+        id: export
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        run: mkdir -p /bench/dash && python3 bench/export.py "$HISTORY" /bench/dash/liballocs.json
+      
+      # a host-side runner hook publishes /bench/dash after the job ends; this job has no credentials.
+      # publish.status is what that hook wrote after the previous run
+      - name: Request publishing
+        if: ${{ !cancelled() && steps.export.outcome == 'success' }}
+        run: |
+          if [ -f /bench/dash/publish.status ] && [ ! -L /bench/dash/publish.status ]; then
+              echo "last publish (previous run): $(head -n 1 /bench/dash/publish.status)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          touch /bench/dash/publish.request
+      
+      # also after a skip, a cancel or a failed decide: the run's output dir does not outlive a killed run
+      # (the SPEC binaries kept in /bench/cache do, by design)
+      - name: Clean up
+        if: always()
+        run: rm -rf /bench/scratch/run
