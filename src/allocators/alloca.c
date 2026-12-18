@@ -97,7 +97,7 @@ void __liballocs_unindex_stack_objects_counted_by(unsigned long *bytes_counter, 
 	/* Starting at the stack pointer, we look for indexed chunks and 
 	 * keep unindexing until we have unindexed exactly *bytes_counter bytes. */
 	void *sp;
-	#ifdef UNW_TARGET_X86
+	#ifdef __i386__
 		__asm__ ("movl %%esp, %0\n" :"=r"(sp));
 	#else // assume X86_64 for now
 		__asm__("movq %%rsp, %0\n" : "=r"(sp));

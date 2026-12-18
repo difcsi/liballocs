@@ -108,9 +108,6 @@ PKG_CHECK_MODULES([LIBALLOCSTOOL], [liballocstool])
 
 AC_ARG_ENABLE([debug], AS_HELP_STRING([--enable-debug], [Enable debug mode]),
               [enable_debug=${enableval}])
-AC_ARG_ENABLE([fake-libunwind],
-              AS_HELP_STRING([--enable-fake-libunwind], [Use our own fake libunwind (faster but less stable)]),
-              [enable_fake_libunwind=${enableval}])
 AC_ARG_ENABLE([lifetime-policies],
               AS_HELP_STRING([--enable-lifetime-policies@<:@=NB@:>@],
                              [Enable the lifetime extension interface, with at most NB distinct policies, or 8 if NB is not provided [disabled by default]]),
@@ -132,8 +129,6 @@ AC_ARG_ENABLE([precise-requested-allocsize],
               AS_HELP_STRING([--enable-precise-requested-allocsize], [Make size queries over allocated objects return precisely the size requested at the allocation site (enabled by default)]),
               [precise_requested_allocsize=${enableval}], [precise_requested_allocsize=yes])
 
-AS_IF([test "x$enable_fake_libunwind" = "xyes"],
-      [AC_DEFINE([USE_FAKE_LIBUNWIND],1,[Defined if using our own version of libunwind])])
 AS_IF([test $lifetime_policies != 0],
       [AC_DEFINE_UNQUOTED([LIFETIME_POLICIES], [$lifetime_policies],
                           [When lifetime extenstion is available this macro expands to the number of available lifetime policies, else it is undefined])
@@ -251,7 +246,6 @@ AC_SUBST([cil_libdir], [$ac_cil_libdir])
 AC_SUBST([liballocstool_cflags], [$LIBALLOCSTOOL_CFLAGS])
 
 AM_CONDITIONAL(DEBUG, [test "x$enable_debug" = "xyes"])
-AM_CONDITIONAL(USE_FAKE_LIBUNWIND, [test "x$enable_fake_libunwind" = "xyes"])
 AM_CONDITIONAL(LIFETIME_POLICIES, [test $lifetime_policies != 0])
 
 AC_CONFIG_FILES([Makefile liballocs.pc config.mk])

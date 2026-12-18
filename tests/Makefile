@@ -30,12 +30,6 @@ LDFLAGS += -fno-lto
 META_CFLAGS += $(CPPFLAGS)
 export META_CFLAGS
 
-ifneq ($(USE_FAKE_LIBUNWIND),)
-CFLAGS += -DUSE_FAKE_LIBUNWIND=1
-else
-LDLIBS += -lunwind-x86_64 -lunwind
-endif
-
 UNIQTYPES_BASE ?= /usr/lib/meta
 META_BASE ?= /usr/lib/meta
 LIBALLOCS ?= $(dir $(realpath $(dir $(THIS_MAKEFILE))/..
