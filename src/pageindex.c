@@ -19,11 +19,13 @@
 #ifndef NO_PTHREADS
 #include <pthread.h>
 #define BIG_LOCK \
+	__liballocs_lock_depth_inc(); \
 	lock_ret = pthread_mutex_lock(&mutex); \
 	assert(lock_ret == 0);
 #define BIG_UNLOCK \
 	lock_ret = pthread_mutex_unlock(&mutex); \
-	assert(lock_ret == 0);
+	assert(lock_ret == 0); \
+	__liballocs_lock_depth_dec();
 static pthread_mutex_t mutex = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 
 #else
@@ -520,6 +522,105 @@ _Bool __liballocs_sigbus_rt_sigaction(const unsigned long *kact, unsigned long *
 		memcpy(&koldact[3], &old.sa_mask, sizeof koldact[3]);
 	}
 	return 1;
+}
+
+/* Signals the program handles are deferred while a thread is in our locks (see
+ * pageindex.h). Our sigaction paths give the kernel our handler for each, and keep
+ * the program's here. Outside our locks our handler just calls the program's. */
+__thread unsigned __liballocs_lock_depth __attribute__((tls_model("initial-exec")));
+__thread unsigned long __liballocs_deferred_signals __attribute__((tls_model("initial-exec")));
+static struct program_sigaction program_sigactions[_NSIG];
+static __thread _Bool in_sigaction __attribute__((tls_model("initial-exec")));
+/* Faults and traps belong to the instruction that raised them, and cannot wait.
+ * Nor can SIGABRT: our abort() spins after sending it. */
+static _Bool is_deferrable(int sig)
+{
+	switch (sig)
+	{
+		case SIGSEGV: case SIGBUS: case SIGILL: case SIGFPE: case SIGTRAP: case SIGSYS:
+		case SIGABRT: case SIGKILL: case SIGSTOP: return 0;
+		default: return sig > 0 && sig < _NSIG;
+	}
+}
+static long raw_rt_tgsigqueueinfo(int tgid, int tid, int sig, siginfo_t *info)
+{
+#ifdef __x86_64__
+	long ret;
+	register long r10 __asm__("r10") = (long) info;
+	__asm__ volatile ("syscall" : "=a"(ret)
+		: "0"((long) SYS_rt_tgsigqueueinfo), "D"((long) tgid), "S"((long) tid), "d"((long) sig), "r"(r10)
+		: "rcx", "r11", "memory");
+	return ret;
+#else
+	return syscall(SYS_rt_tgsigqueueinfo, tgid, tid, sig, info);
+#endif
+}
+static void deferring_handler(int sig, siginfo_t *info, void *ucontext)
+{
+	if (__builtin_expect(!__liballocs_lock_depth, 1))
+	{
+		void *handler = __atomic_load_n(&program_sigactions[sig].handler, __ATOMIC_RELAXED);
+		/* raced with a change to SIG_DFL or SIG_IGN */
+		if (handler == (void*) SIG_DFL || handler == (void*) SIG_IGN) return;
+		/* the kernel passes all three to any handler */
+		((void (*)(int, siginfo_t *, void *)) handler)(sig, info, ucontext);
+		return;
+	}
+	/* In our locks. Leave it blocked when we return (under SA_NODEFER it is not
+	 * even blocked now), pending again with the same siginfo, for the last release
+	 * to unblock. */
+	unsigned long bit = 1ul << (sig - 1);
+	sigaddset(&((ucontext_t *) ucontext)->uc_sigmask, sig);
+	raw_rt_sigprocmask(SIG_BLOCK, &bit, NULL);
+	__liballocs_deferred_signals |= bit;
+	if (program_sigactions[sig].flags & SA_RESETHAND)
+	{
+		/* this delivery reset the handler: ours again, for the real one */
+		unsigned long k[4];
+		raw_rt_sigaction(sig, NULL, (struct __asm_sigaction *) k);
+		k[0] = (unsigned long) deferring_handler;
+		raw_rt_sigaction(sig, (struct __asm_sigaction *) k, NULL);
+	}
+	raw_rt_tgsigqueueinfo(raw_getpid(), raw_gettid(), sig, info);
+}
+void __liballocs_deliver_deferred_signals(void)
+{
+	unsigned long mask = __liballocs_deferred_signals;
+	__liballocs_deferred_signals = 0;
+	raw_rt_sigprocmask(SIG_UNBLOCK, &mask, NULL);
+}
+/* Returns 0 if it is not ours to do: not a signal we defer, or the libc call
+ * made by our own sigaction(), trapped. Else call unwrap after the real call. */
+_Bool __liballocs_wrap_sigaction(int sig, void **p_handler, unsigned long *p_flags,
+	struct program_sigaction *prev)
+{
+	if (!is_deferrable(sig) || in_sigaction) return 0;
+	in_sigaction = 1;
+	/* the record and the kernel's action change together, as far as our handler sees */
+	__liballocs_lock_depth_inc();
+	*prev = program_sigactions[sig];
+	if (p_handler && *p_handler != (void*) deferring_handler)
+	{
+		program_sigactions[sig] = (struct program_sigaction) { *p_handler, *p_flags };
+		if (*p_handler != (void*) SIG_DFL && *p_handler != (void*) SIG_IGN)
+		{
+			*p_handler = (void*) deferring_handler;
+			*p_flags |= SA_SIGINFO;
+		}
+	}
+	return 1;
+}
+void __liballocs_unwrap_sigaction(int sig, long ret, void **p_oldhandler, unsigned long *p_oldflags,
+	const struct program_sigaction *prev)
+{
+	if (ret != 0) program_sigactions[sig] = *prev;
+	else if (p_oldhandler && *p_oldhandler == (void*) deferring_handler)
+	{
+		*p_oldhandler = prev->handler;
+		*p_oldflags = (*p_oldflags & ~(unsigned long) SA_SIGINFO) | (prev->flags & SA_SIGINFO);
+	}
+	in_sigaction = 0;
+	__liballocs_lock_depth_dec();
 }
 
 /* We use SIGBUS here, as it is more rarely triggered than SIGSEGV and so is
