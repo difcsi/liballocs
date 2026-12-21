@@ -242,11 +242,13 @@ static inline struct arena_bitmap_info *ensure_arena_info_for_userptr(
 #define THE_MUTEX &info->mutex
 #endif
 #define BIG_LOCK \
+	__liballocs_lock_depth_inc(); \
 	lock_ret = pthread_mutex_lock(THE_MUTEX); \
 	assert(lock_ret == 0);
 #define BIG_UNLOCK \
 	lock_ret = pthread_mutex_unlock(THE_MUTEX); \
-	assert(lock_ret == 0);
+	assert(lock_ret == 0); \
+	__liballocs_lock_depth_dec();
 #else
 #define BIG_LOCK
 #define BIG_UNLOCK
@@ -604,6 +606,7 @@ struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
 	if (!info) return NULL;
 	/* The bitmap may be reallocated by an insert on another thread. */
 #ifndef NO_PTHREADS
+	__liballocs_lock_depth_inc();
 	int lock_ret = pthread_mutex_lock(&info->mutex);
 	assert(lock_ret == 0);
 #endif
@@ -647,6 +650,7 @@ struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
 #ifndef NO_PTHREADS
 	lock_ret = pthread_mutex_unlock(&info->mutex);
 	assert(lock_ret == 0);
+	__liballocs_lock_depth_dec();
 #endif
 	return found_ins;
 }
