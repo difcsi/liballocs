@@ -269,9 +269,21 @@ void *mmap(void *addr, size_t length, int prot, int flags,
 void *mmap64(void *addr, size_t length, int prot, int flags,
                   int fd, off_t offset) __attribute__((alias("mmap")));
 
+/* These we look up at start-up as well as on first use: dlsym can wait for ld.so's
+ * lock, which a thread the program has stopped (e.g. for a collection) may hold. */
+static void *(*orig_mremap)(void *, size_t, size_t, int, ...);
+static sighandler_t (*orig_signal)(int, sighandler_t);
+static int (*orig_sigaction)(int, const struct __libc_sigaction *, struct __libc_sigaction *);
+__attribute__((constructor(101)))
+static void init_orig_fns(void)
+{
+	if (!orig_mremap) orig_mremap = dlsym(RTLD_NEXT, "mremap");
+	if (!orig_signal) orig_signal = fake_dlsym(RTLD_NEXT, "signal");
+	if (!orig_sigaction) orig_sigaction = fake_dlsym(RTLD_NEXT, "sigaction");
+}
+
 void *mremap(void *old_addr, size_t old_size, size_t new_size, int mremap_flags, ... /* void *new_address */)
 {
-	static void *(*orig_mremap)(void *, size_t, size_t, int, ...);
 	va_list ap;
 	if (!orig_mremap)
 	{
@@ -411,8 +423,6 @@ _Bool __liballocs_sigbus_signal(sighandler_t handler, sighandler_t *out_old);
 
 sighandler_t signal(int signum, sighandler_t handler)
 {
-	static sighandler_t (*orig_signal)(int, sighandler_t);
-	
 	sighandler_t ret;
 	if (!orig_signal)
 	{
@@ -435,8 +445,6 @@ out:
 int sigaction(int signum, const struct __libc_sigaction *act,
                      struct __libc_sigaction *oldact)
 {
-	static int (*orig_sigaction)(int, const struct __libc_sigaction *, struct __libc_sigaction *);
-	
 	int ret;
 	if (!orig_sigaction)
 	{
