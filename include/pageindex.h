@@ -122,6 +122,36 @@ struct big_allocation *__lookup_deepest_bigalloc(const void *mem);
  * and their bookkeeping, and in our private mallocs. */
 void __liballocs_lock(void);
 void __liballocs_unlock(void);
+/* How deep this thread is in our locks (the above, and the malloc indexes'),
+ * counting from before it takes them. A signal whose handler is the program's
+ * waits while this is nonzero, and comes at the last release: a handler that
+ * stops the thread (e.g. a collector's stop-the-world) must not stop it in here,
+ * where any other thread calling into us would wait for it. See pageindex.c. */
+extern __thread unsigned __liballocs_lock_depth __attribute__((tls_model("initial-exec")));
+extern __thread unsigned long __liballocs_deferred_signals __attribute__((tls_model("initial-exec")));
+void __liballocs_deliver_deferred_signals(void);
+static inline void __liballocs_lock_depth_inc(void)
+{
+	++__liballocs_lock_depth;
+	__atomic_signal_fence(__ATOMIC_SEQ_CST);
+}
+static inline void __liballocs_lock_depth_dec(void)
+{
+	__atomic_signal_fence(__ATOMIC_SEQ_CST);
+	unsigned depth = --__liballocs_lock_depth;
+	/* a signal deferred up to here has set its bit by now */
+	__atomic_signal_fence(__ATOMIC_SEQ_CST);
+	if (!depth && __builtin_expect(__liballocs_deferred_signals != 0, 0))
+		__liballocs_deliver_deferred_signals();
+}
+/* Our sigaction paths (the preload's, and trapped rt_sigaction) call these
+ * around the real one: for a signal we defer, the kernel gets our handler and
+ * the program sees its own. */
+struct program_sigaction { void *handler; unsigned long flags; };
+_Bool __liballocs_wrap_sigaction(int sig, void **p_handler, unsigned long *p_flags,
+	struct program_sigaction *prev);
+void __liballocs_unwrap_sigaction(int sig, long ret, void **p_oldhandler, unsigned long *p_oldflags,
+	const struct program_sigaction *prev);
 
 struct allocator *__liballocs_get_allocator_upper_bound(const void *obj) __attribute__((visibility("protected")));
 struct allocator *__liballocs_ool_get_allocator(const void *obj) __attribute__((visibility("protected")));
