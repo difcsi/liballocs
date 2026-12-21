@@ -342,6 +342,10 @@ long openat_replacement(struct generic_syscall *s)
 #define SYS_rt_sigaction 13 /* x86-64 */
 #endif
 #define SIGILL_BIT (1UL << (4 /*SIGILL*/ - 1))
+#ifndef SYS_clone3
+#define SYS_clone3 435 /* x86-64 */
+#endif
+#define CLONE_CLEAR_SIGHAND_ 0x100000000ULL
 static void pre_handling(struct generic_syscall *gsp)
 {
 	if (gsp->syscall_number == SYS_rt_sigprocmask)
@@ -361,7 +365,32 @@ static void pre_handling(struct generic_syscall *gsp)
 	}
 	else if (gsp->syscall_number == SYS_rt_sigaction
 			&& (int) gsp->args[0] == /*SIGILL*/ 4
-			&& gsp->args[1] != 0) gsp->args[1] = 0;
+			&& gsp->args[1] != 0)
+	{
+		/* Chain to a real handler, as the preload's sigaction() does. Not for
+		 * SIG_DFL/SIG_IGN: a posix_spawn child resets those, sharing our memory. */
+		void *h = *(void * const *) gsp->args[1];
+		if (h != (void *) 0 && h != (void *) 1)
+			__systrap_set_sigill_handler((void (*)(int, void *, void *)) h);
+		gsp->args[1] = 0;
+	}
+	/* posix_spawn clones with CLONE_CLEAR_SIGHAND, which would take our SIGILL
+	 * handler from the child before its first (trapped) syscall: keep it. */
+	else if (gsp->syscall_number == SYS_clone)
+		gsp->args[0] &= ~(long) CLONE_CLEAR_SIGHAND_;
+	else if (gsp->syscall_number == SYS_clone3 && gsp->args[0]
+			&& (*(unsigned long long *) gsp->args[0] & CLONE_CLEAR_SIGHAND_))
+	{
+		/* flags is clone_args' first word; the program's copy may be read-only */
+		static __thread unsigned long long copy[16];
+		if ((size_t) gsp->args[1] <= sizeof copy)
+		{
+			for (size_t i = 0; i < (size_t) gsp->args[1] / sizeof copy[0]; ++i)
+				copy[i] = ((const unsigned long long *) gsp->args[0])[i];
+			copy[0] &= ~CLONE_CLEAR_SIGHAND_;
+			gsp->args[0] = (long) copy;
+		}
+	}
 }
 
 static int maybe_trap_map_cb(struct maps_entry *ent, char *linebuf, void *interpreter_fname_as_void)
