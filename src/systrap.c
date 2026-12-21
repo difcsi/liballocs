@@ -40,6 +40,10 @@ void __brk_allocator_notify_brk(void *new_curbrk, const void *caller) __attribut
 _Bool __liballocs_sigbus_rt_sigaction(const unsigned long *kact, unsigned long *koldact)
 			__attribute__((weak));
 void __liballocs_sigbus_fork_child(void) __attribute__((weak));
+_Bool __liballocs_wrap_sigaction(int sig, void **p_handler, unsigned long *p_flags,
+	struct program_sigaction *prev) __attribute__((weak));
+void __liballocs_unwrap_sigaction(int sig, long ret, void **p_oldhandler, unsigned long *p_oldflags,
+	const struct program_sigaction *prev) __attribute__((weak));
 _Bool __static_file_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
 _Bool __static_segment_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
 extern _Bool __liballocs_is_initialized __attribute__((weak));
@@ -217,8 +221,19 @@ long rt_sigaction_replacement(struct generic_syscall *s)
 	if (s->args[3] != sizeof (unsigned long)) ret = -/*EINVAL*/22;
 	else if (signum == /*SIGBUS*/ 7 && &__liballocs_sigbus_rt_sigaction
 			&& __liballocs_sigbus_rt_sigaction(act, oldact)) ret = 0;
-	else ret = raw_rt_sigaction(signum, (const struct __asm_sigaction *) act,
+	else
+	{
+		/* As the preload's sigaction() does, on the kernel's struct. */
+		unsigned long our_act[4];
+		struct program_sigaction prev;
+		if (act) for (int i = 0; i < 4; ++i) our_act[i] = act[i];
+		_Bool wrapped = &__liballocs_wrap_sigaction && __liballocs_wrap_sigaction(signum,
+				act ? (void**) &our_act[0] : NULL, &our_act[1], &prev);
+		ret = raw_rt_sigaction(signum, (const struct __asm_sigaction *) (act ? our_act : NULL),
 			(struct __asm_sigaction *) oldact);
+		if (wrapped) __liballocs_unwrap_sigaction(signum, ret, oldact ? (void**) &oldact[0] : NULL,
+				oldact ? &oldact[1] : NULL, &prev);
+	}
 
 	resume(s, ret);
 	return ret;

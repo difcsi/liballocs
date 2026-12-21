@@ -450,7 +450,34 @@ int sigaction(int signum, const struct __libc_sigaction *act,
 		ret = orig_sigaction(SIGILL, NULL, oldact);
 	}
 	else if (signum == SIGBUS && __liballocs_sigbus_sigaction(act, oldact)) ret = 0;
-	else ret = orig_sigaction(signum, act, oldact);
+	else
+	{
+		/* For a signal we defer while in our locks, the kernel gets our handler; the program sees its own. */
+		struct __libc_sigaction our_act;
+		void *handler = act ? (void*) act->sa_sigaction : NULL;
+		unsigned long flags = act ? (unsigned) act->sa_flags : 0;
+		struct program_sigaction prev;
+		_Bool wrapped = __liballocs_wrap_sigaction(signum, act ? &handler : NULL, &flags, &prev);
+		if (wrapped && act)
+		{
+			our_act = *act;
+			our_act.sa_sigaction = (void (*)(int, siginfo_t *, void *)) handler;
+			our_act.sa_flags = (int) flags;
+			act = &our_act;
+		}
+		ret = orig_sigaction(signum, act, oldact);
+		if (wrapped)
+		{
+			handler = oldact ? (void*) oldact->sa_sigaction : NULL;
+			flags = oldact ? (unsigned) oldact->sa_flags : 0;
+			__liballocs_unwrap_sigaction(signum, ret, oldact ? &handler : NULL, &flags, &prev);
+			if (oldact)
+			{
+				oldact->sa_sigaction = (void (*)(int, siginfo_t *, void *)) handler;
+				oldact->sa_flags = (int) flags;
+			}
+		}
+	}
 out:
 	return ret;
 }
