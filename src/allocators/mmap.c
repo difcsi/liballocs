@@ -819,14 +819,6 @@ static void do_mmap(void *mapped_addr, void *requested_addr, size_t requested_le
 		prot, flags, filename, fd, (unsigned long long) offset, format_symbolic_address(caller),
 		reason);
 
-	/* Don't index mmaps the Alaska runtime makes for its own use. */
-	if (caller && __alaska_is_runtime_caller(caller))
-	{
-		debug_printf(1, "not instrumenting mmap by Alaska runtime (mapped %p, 0x%llx)\n",
-			mapped_addr, (unsigned long long) requested_length);
-		return;
-	}
-
 	/* The actual length is rounded up to page size. */
 	size_t mapped_length = ROUND_UP(requested_length, PAGE_SIZE);
 
