@@ -1256,6 +1256,33 @@ _Bool __liballocs_delete_bigalloc_at(const void *begin, struct allocator *a)
 	return 1;
 }
 
+/* Files are always children of a top-level bigalloc, i.e. a mapping sequence. */
+__attribute__((visibility("hidden")))
+void __liballocs_delete_files_within_range(const void *begin, const void *end)
+{
+	if (!pageindex) __pageindex_init();
+	int lock_ret;
+	BIG_LOCK
+	const char *cur = begin;
+	while (cur < (const char*) end)
+	{
+		struct big_allocation *b = BIDX(pageindex[PAGENUM(cur)]);
+		if (!b) { cur += PAGE_SIZE; continue; }
+		while (BIDX(b->parent)) b = BIDX(b->parent);
+		struct big_allocation *child = BIDX(b->first_child);
+		while (child)
+		{
+			struct big_allocation *next_child = BIDX(child->next_sib);
+			if (child->allocated_by == &__static_file_allocator
+				&& (char*) child->begin >= (char*) begin
+				&& (char*) child->end <= (char*) end) bigalloc_del(child);
+			child = next_child;
+		}
+		cur = b->end;
+	}
+	BIG_UNLOCK
+}
+
 __attribute__((visibility("hidden")))
 _Bool __liballocs_delete_all_bigallocs_overlapping_range(const void *begin, const void *end)
 {
