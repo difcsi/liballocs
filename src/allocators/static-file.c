@@ -292,6 +292,7 @@ static void load_metadata(struct allocs_file_metadata *meta, void *handle)
 	/* We still haven't filled in everything... */
 	init_allocsites_info(meta);
 	init_frames_info(meta);
+	__atomic_store_n(&meta->metadata_loaded, 1, __ATOMIC_RELEASE);
 }
 
 void load_meta_objects_for_early_libs(void)

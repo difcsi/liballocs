@@ -172,6 +172,7 @@ metavec-layout \
 packed-seq-walk \
 hello-via-wrapper \
 hello-environ \
+heap-ctor-queries \
 ifunc
 endef
 $(foreach case,$(exit-zero-case-names),$(eval $(call exit-zero-case,$(case))))

@@ -503,6 +503,7 @@ struct allocs_file_metadata
 	struct allocsites_vectors_by_base_id_entry *allocsites_info;
 	struct frame_allocsite_entry *frames_info;
 	unsigned nframes;
+	_Bool metadata_loaded; /* the above are final */
 	/* We extend the librunt structure. Since it is variable-size
 	 * at the end, we must put it at the end.
 	 * GAH. Actually this doesn't work! Not permitted in C. Need to
