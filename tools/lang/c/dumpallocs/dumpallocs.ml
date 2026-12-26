@@ -529,6 +529,12 @@ let rec getUserAllocExpr (i: instr) (maybeFunName: string option) (arglist: exp 
     firstMatchingSignature candidates
   end with Not_found -> (match maybeFunName with 
      Some(funName) -> (warnIfLikelyAllocFn i maybeFunName arglist; None) 
+     (* An indirect call that takes an integer and returns a pointer might allocate. Say so,
+      * lest it be mistaken for another allocation on its line. *)
+   | None when exists (functionArgCountMatchesSignature arglist) candidates
+            && exists (fun arg -> isIntegralType (typeOf arg)) arglist
+            && (match unrollType calledFunctionType with TFun(returnT, _, _, _) -> isPointerType returnT | _ -> false)
+       -> Some(Undet)
    | None -> None)
 
 let allAllocFunctions () : string list = 
