@@ -217,6 +217,14 @@ what each subrepo contains).
 
 ![Diagram of liballocs's depended-on subrepositories](https://raw.githubusercontent.com/stephenrkell/liballocs/b41fdc0c99411d959876594d66f6e6fc6a9b7efa/Documentation/subrepo-structure.svg)
 
+With Nix, on any distribution and without root, `shell.nix` gives the
+build dependencies from a pinned nixpkgs. It sets META_BASE to build/meta
+in the checkout, so metadata does not need /usr/lib/meta.
+
+    $ nix-shell
+    $ make -C contrib -j4 && ./autogen.sh && . contrib/env.sh && \
+        ./configure && make -j4 && make -C tests -k
+
 Generic download-and-build instructions for Debian platforms
 look something like the following.
 
