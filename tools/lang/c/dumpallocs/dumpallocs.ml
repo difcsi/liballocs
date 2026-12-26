@@ -75,12 +75,42 @@ type sz =
 
 let complexity_threshold = 100
 
-let dwarfIdlExprFromSynthetic tss ident : string = 
-    (* we want to output a dwarfidl expression 
-       which defines a new data type 
-       comprising a sequence of members
-       which are *packed*. The packed thing is the hardest but can be bodged for now. *)
-    "structure_type " ^ ident ^ " { " ^ (List.fold_left ( fun s t -> s ^ "member : " ^ (dwarfidlFromSig t) ^ "; " ) "" tss) ^ "};"
+let rec findEnumTypeByName gs n = match gs with
+    [] -> raise Not_found
+  | GEnumTag(e, _) :: _ when e.ename = n -> TEnum(e, [])
+  | _ :: rest -> findEnumTypeByName rest n
+
+(* The inverse of typeSig, up to typedefs. *)
+let rec typeFromSig ts (gs : Cil.global list) : Cil.typ = match ts with
+    TSArray(tsElem, optSz, attrs) -> TArray(typeFromSig tsElem gs,
+        Option.map (fun sz -> kinteger64 IULong (int64_of_cilint sz)) optSz, attrs)
+  | TSPtr(tsTarget, attrs) -> TPtr(typeFromSig tsTarget gs, attrs)
+  | TSComp(isStruct, name, _) -> if isStruct then findStructTypeByName gs name else findUnionTypeByName gs name
+  | TSFun(tsRet, optTsArgs, isVarArgs, attrs) -> TFun(typeFromSig tsRet gs,
+        Option.map (map (fun tsArg -> ("", typeFromSig tsArg gs, []))) optTsArgs, isVarArgs, attrs)
+  | TSEnum(name, _) -> findEnumTypeByName gs name
+  | TSBase(t) -> t
+
+(* Not everything with a size can be a member. GNU C says void and functions have size 1. *)
+let rec memberSig ts = match ts with
+    TSBase(TVoid(_)) | TSFun(_, _, _, _) -> typeSig charType
+  | TSArray(tsElem, optSz, attrs) ->
+        (match memberSig tsElem with
+            TSArray(_, None, _) as ts' -> ts' (* e.g. variable-length *)
+          | ts' -> TSArray(ts', optSz, attrs))
+  | _ -> ts
+
+(* We want a new data type comprising a sequence of members, *packed*. We define it in
+   the program itself, so the compiler's DWARF describes it and everything it refers to. *)
+let compFromSynthetic tss name l (gs : Cil.global list) : Cil.compinfo =
+    let last = length tss - 1 in
+    let memberType i ts = match typeFromSig (memberSig ts) gs with
+        TArray(t, None, attrs) when i < last -> TArray(t, Some(zero), attrs)
+      | t -> t
+    in
+    mkCompInfo true name (fun _ ->
+        mapi (fun i ts -> ("m" ^ (string_of_int i), memberType i ts, None, [], l)) tss
+    ) [Attr("packed", [])]
 
 let maybeDecayArrayTypesig maybeTs = match maybeTs with
     Existing(ts, isComplete) -> Existing(decayArrayInTypesig ts, isComplete)
@@ -664,6 +694,42 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
   (* the mapping of local variables to their sizeofness *)
   val sizeEnv : (int * sz) list ref = ref []
   
+  (* the structs we define for synthetic types, and the function each must precede *)
+  val synthetics : (compinfo * fundec) list ref = ref []
+  val currentFunc : fundec ref = ref dummyFunDec
+
+  (* One line can have many allocations, and be in many files. So the name needs a digest
+     of the contents too. *)
+  method compForSynthetic tss (l : location) : compinfo =
+     let name = "dumpallocs_synthetic_" ^ (global_replace (regexp "[^A-Za-z0-9_]") "_" (abspath l.file))
+         ^ "_" ^ (string_of_int l.line)
+         ^ "_" ^ (String.sub (Digest.to_hex (Digest.string (sizeofnessToString (Synthetic(tss))))) 0 8)
+     in
+     try fst (List.find (fun (ci, _) -> ci.cname = name) !synthetics)
+     with Not_found ->
+       let ci = compFromSynthetic tss name l fl.globals in
+       synthetics := (ci, !currentFunc) :: !synthetics;
+       ci
+
+  (* A cast is enough to have the compiler describe a type. A sizeof isn't. *)
+  method mentionSynthetic i tss l = match i with
+     Call(lv, f, args, l1, l2) ->
+       let mention = CastE(Explicit, ulongType, CastE(Explicit, TPtr(TComp(self#compForSynthetic tss l, []), []), zero)) in
+       let isSize arg = getSizeExpr arg !sizeEnv fl.globals = Synthetic(tss) in
+       let rec addTo args = match args with
+           [] -> []
+         | arg :: more when isSize arg -> BinOp(PlusA, CastE(Explicit, ulongType, arg), mention, ulongType) :: more
+         | arg :: more -> arg :: addTo more
+       in
+       Call(lv, f, addTo args, l1, l2)
+   | _ -> i
+
+  method defineSynthetics =
+     fl.globals <- flatten (map (fun g -> match g with
+         GFun(f, l) -> (rev_map (fun (ci, _) -> GCompTag(ci, l))
+             (filter (fun (_, f') -> f' == f) !synthetics)) @ [g]
+       | _ -> [g]) fl.globals)
+
   (* We build a big string of all our output. *)
   val collectedOutput : string ref = ref ""
   method getCollectedOutput = !collectedOutput
@@ -696,6 +762,7 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
      collectedOutput := !collectedOutput ^ theString
 
   method vfunc (f: fundec) : fundec visitAction = 
+    currentFunc := f;
     Cil.prepareCFG(f);
     Cil.computeCFGInfo f false; 
     sizeEnv := untilFixedPoint (fun x -> propagateSizeEnv f.sallstmts x fl.globals) []; 
@@ -816,14 +883,17 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
                 | Existing(ts, isComplete) ->
                     ((symnameFromSig ts), isComplete)
                 | Synthetic(tss) ->
-                    let idl = dwarfIdlExprFromSynthetic tss (identFromString ("dumpallocs_synthetic_" ^ (trim fileAndLine)))
-                    in (idl, false)
+                    ((symnameFromSig (typeSig (TComp(self#compForSynthetic tss l, [])))), false)
                 | Undet | TooComplex -> (* it is an allocation function, but... *)
                     ("__uniqtype____uninterpreted_byte", true)
               in
-              instrsToLabel := (i, [Attr("allocstmt", [AStr(allocString)])]) :: !instrsToLabel;
+              let newI = match sz with
+                  Synthetic(tss) -> self#mentionSynthetic i tss l
+                | _ -> i
+              in
+              instrsToLabel := (newI, [Attr("allocstmt", [AStr(allocString)])]) :: !instrsToLabel;
               self#printAllocFn fileAndLine maybeFunvar allocString isComplete;
-              SkipChildren
+              ChangeTo [newI]
               end
             end (* ) *)
           end
@@ -869,6 +939,7 @@ let feature : Feature.t =
       (* Cfg.computeFileCFG f;
       computeAEs f; *)
       visitCilFileSameGlobals (daVisitor :> cilVisitor) f;
+      daVisitor#defineSynthetics;
       addAsm f (daVisitor#getCollectedOutput)
     );
     fd_post_check = true;
