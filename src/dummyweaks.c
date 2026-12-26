@@ -353,6 +353,10 @@ unsigned short __liballocs_allocsite_id(const void *allocsite)
 { return (unsigned short) -1; }
 
 __attribute__((visibility("protected")))
+_Bool __liballocs_allocsite_file_is_known(const void *allocsite)
+{ return 0; }
+
+__attribute__((visibility("protected")))
 struct allocsite_entry *__liballocs_allocsite_entry_by_id(unsigned short id,
 	unsigned long *out_file_base_addr)
 {
