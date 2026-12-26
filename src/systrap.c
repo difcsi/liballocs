@@ -28,6 +28,7 @@ void __liballocs_nudge_mmap(void **p_addr, size_t *p_length, int *p_prot, int *p
 void __liballocs_nudge_open(const char **p_pathname, int *p_flags, mode_t *p_mode, const void *caller);
 void __liballocs_nudge_openat(int *p_dirfd, const char **p_pathname, int *p_flags, mode_t *p_mode, const void *caller);
 void __mmap_allocator_notify_munmap(void *addr, size_t length, void *caller) __attribute__((weak));
+void __static_file_allocator_notify_munmap(void *addr, size_t length) __attribute__((weak));
 void __mmap_allocator_notify_mremap(void *ret, void *old_addr, size_t old_size, size_t new_size, int flags, void *new_address, void *caller)
 			__attribute__((weak));
 void __mmap_allocator_notify_mmap(void *ret, void *requested_addr, size_t length, int prot, int flags,
@@ -109,6 +110,8 @@ long munmap_replacement(struct generic_syscall *s, post_handler *post)
 	/* Unpack the mmap arguments. */
 	void *addr = (void*) s->args[0];
 	size_t length = s->args[1];
+	/* Unlike the mmap allocator, this one is told before the call. */
+	if (&__static_file_allocator_notify_munmap) __static_file_allocator_notify_munmap(addr, length);
 	
 	/* Do the call. */
 	int ret = raw_munmap(addr, length);

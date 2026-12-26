@@ -293,6 +293,10 @@ __attribute__((visibility("protected")))
 _Bool __liballocs_delete_bigalloc_at(const void *begin, struct allocator *a)
 { return 1; }
 
+__attribute__((visibility("protected")))
+_Bool __liballocs_register_file_unload_callback(void (*fn)(const void *begin, const void *end))
+{ return 0; }
+
 struct alloc_tree_pos;
 struct alloc_tree_link;
 typedef int walk_alloc_cb_t(struct big_allocation *maybe_the_allocation, void *obj, struct uniqtype *t, const void *allocsite, struct alloc_tree_link *cont, void *arg);
