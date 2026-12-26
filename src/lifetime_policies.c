@@ -30,7 +30,8 @@ static struct lifetime_policy __lifetime_policies[LIFETIME_POLICIES];
 
 int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delref)
 {
-	int id = __last_free_lifetime_policy_id++;
+	/* Clients register from any thread: take the id atomically. */
+	unsigned id = __atomic_fetch_add(&__last_free_lifetime_policy_id, 1, __ATOMIC_RELAXED);
 	if (id >= LIFETIME_POLICIES) return -1;
 
 	__lifetime_policies[id] = (struct lifetime_policy)
@@ -44,7 +45,7 @@ int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delre
 		}
 	};
 
-	return id;
+	return (int) id;
 }
 
 /* The leaf allocator for obj, as __liballocs_leaf_allocator_for, except that a
@@ -89,7 +90,7 @@ void __liballocs_attach_lifetime_policy(int policy_id, const void *obj)
 	assert(policy_id >= 0);
 
 	INSERT_TYPE *lti = get_lifetime_insert_info(obj, NULL, NULL);
-	if (lti) lti->with_type.lifetime_policies |= LIFETIME_POLICY_FLAG(policy_id);
+	if (lti) lifetime_policies_set(lti, LIFETIME_POLICY_FLAG(policy_id));
 }
 
 void __liballocs_detach_lifetime_policy(int policy_id, const void *obj)
@@ -101,8 +102,11 @@ void __liballocs_detach_lifetime_policy(int policy_id, const void *obj)
 	INSERT_TYPE *lti = get_lifetime_insert_info(obj, &allocstart, &free_fn);
 	if (lti)
 	{
-		lti->with_type.lifetime_policies &= ~LIFETIME_POLICY_FLAG(policy_id);
-		if (!lti->with_type.lifetime_policies) free_fn((struct allocated_chunk *) allocstart);
+		unsigned flag = LIFETIME_POLICY_FLAG(policy_id);
+		/* Only the detach that empties the mask frees: one that finds it empty
+		 * would free what another thread's is freeing. */
+		if (lifetime_policies_clear(lti, flag) == flag)
+			free_fn((struct allocated_chunk *) allocstart);
 	}
 }
 
