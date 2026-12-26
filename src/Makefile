@@ -278,7 +278,7 @@ PRIVATE_MALLOC_LDLIBS := -Wl,--whole-archive dlmalloc.a  -Wl,--no-whole-archive
 $(SOLIB_TARGETS): dlmalloc.a
 # HACKETY HACK: ld.gold seems to require we use the colon separator, and just give the filename
 # not its fully qualified pathname
-$(SOLIB_TARGETS): EXCLUDE_LIBS += dlmalloc.a:libsystrap.a
+$(SOLIB_TARGETS): EXCLUDE_LIBS += dlmalloc.a:libsystrap.a:libgcc_eh.a
 #$(SOLIB_TARGETS): LDFLAGS += -Wl,-z,initfirst
 
 LIBALLOCS_PRELOAD_A_OBJS := dlmalloc-ext.o nommap-dlmalloc-ext.o $(CORE_OBJS) $(PRELOAD_OBJS)
@@ -312,7 +312,10 @@ liballocs_preload.so: LDFLAGS += -Wl,--spare-dynamic-tags=4  # one for DT_DEBUG,
 endif
 liballocs_preload.so: LDFLAGS += -Wl,-Map,liballocs_preload.so.map
 
-liballocs_preload.so: LDLIBS += $(LIBDLBIND)/lib/libdlbind.a $(PRIVATE_MALLOC_LDLIBS) $(LIBSYSTRAP_A)
+# we walk the stack with our own private copy of libgcc's unwinder, so as not to
+# get libunwind's _Unwind_* or depend on libgcc_s being loaded
+LIBGCC_EH_A := $(shell $(CC) -print-file-name=libgcc_eh.a)
+liballocs_preload.so: LDLIBS += $(LIBDLBIND)/lib/libdlbind.a $(PRIVATE_MALLOC_LDLIBS) $(LIBSYSTRAP_A) $(LIBGCC_EH_A)
 liballocs_preload.so liballocs_dummyweaks.so: LDLIBS += -lz -Wl,--no-as-needed -ldl $(LIBUNWIND_LDLIBS)
 # also set the dependencies, for make purposes
 liballocs_preload.so: $(LIBDLBIND)/lib/libdlbind.a $(LIBSYSTRAP_A) # anything that goes in ldlibs should be a dependency
