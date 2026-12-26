@@ -355,7 +355,8 @@ ALLOC_EVENT(post_successful_alloc)(void *allocptr, size_t modified_size, size_t 
 	if (initial_lifetime_policies) /* always statically known but we can't #ifdef here */ \
 	{ \
 		INSERT_TYPE *lti = insert_for_chunk(allocptr /* == userptr */, sizefn); \
-		if (lti) lifetime_policies_set(lti, initial_lifetime_policies); \
+		/* Not or'd: what is there is the memory's former use's. */ \
+		if (lti) lti->common.lifetime_policies = initial_lifetime_policies; \
 		/* GitHub issue #21: make initial_lifetime_policies caller-sensitive somehow? */ \
 	} \
 } \
