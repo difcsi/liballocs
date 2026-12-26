@@ -71,7 +71,7 @@ type sz =
     Undet
   | Existing of typsig * bool (* complete? *)
   | Synthetic of typsig list
-  | TooComplex (* used to ensure termination on seemingly unbounded types due to absence of flow control checks *)
+  | TooComplex (* a size, but not of any one type: too many, or different ones on different paths *)
 
 let complexity_threshold = 100
 
@@ -328,7 +328,7 @@ let rec getSizeExpr (ex: exp) (env : (int * sz) list) (gs : Cil.global list) : s
         (* debug_print 2 ("Hello from Lval case in getSizeExpr\n");  flush Pervasives.stderr; *)
         match lhost with 
            Var(v) -> begin
-             if v.vglob then Undet else try 
+             if v.vglob || offset <> NoOffset then Undet else try 
                let found = assoc v.vid env in 
                (* debug_print 2 ("environment tells us that vid " ^ (string_of_int v.vid) ^ " has a sizeofness\n"); *)
                found 
@@ -583,7 +583,7 @@ let rec getAllocExpr (i: instr) (maybeFun: varinfo option) (arglist: exp list) e
    - initially all labels are None
    - ... except SSAs taking the value of a sizeof operator
    - we then propagate (til a fixed point) as follows:
-   -- assignment propagates
+   -- assignment propagates, along control flow; where paths meet, only what they agree on
    -- multiplication propagates
    -- addition should create/lookup a new type, but just output a warning for now
    -- subtraction?
@@ -615,75 +615,63 @@ let sizeofnessToString sz = match sz with
   | TooComplex -> "too complex"
   | Undet -> "undet"
 
-let rec untilFixedPoint f initialValue = begin
-(* TODO: Not compute the string representation of initialValue when debug printing is off *)
-  let printEl (vnum, sz) = "(" ^ string_of_int (vnum) ^ ", " ^ (sizeofnessToString sz) ^ ") "
-  in 
-  let listAsString = "[" ^ (fold_left (^) "" (map printEl initialValue)) ^ "]"
-  in
-  debug_print 2 ("hello from untilFixedPoint with initialValue " ^ listAsString ^ "\n");
-  let newValue = f initialValue in
-  if newValue = initialValue then initialValue else untilFixedPoint f newValue
-end
-
-let rec accumulateOverStatements acc (stmts: Cil.stmt list) (gs : Cil.global list) =
-(* Our input is an environment mapping local variables to sizeofness, 
-   and a collection of statements. 
-   We propagate sizeofness from predecessor statements to successor statements, 
-   but how? 
-   We could take a completely flow-insensitive approach 
-   and simply ignore the pred/succ structure in stmts, 
-   instead just considering each instruction across all stmts. 
-   Let's try this. *)
-   let rec accumulateOverOneInstr acc i = (* debug_print 2 "hello from accumulateOverOneInstr\n"; flush Pervasives.stderr; *)
-       match i with
-         Call(_, f, args, l, _) -> acc
-       | Set((host, off), e, l, _) -> begin 
-           match host with
-            Var(v) -> if v.vglob then acc else begin
-               let szness = getSizeExpr e acc gs in
-               match szness with
-                   Undet -> acc
-                 | _ -> (
-                 debug_print 2 ("found some sizeofness in assignment to: " ^ (Pretty.sprint 80 (Pretty.dprintf  "\t%a\t" d_lval (host, off))) ^ " (vid " ^ (string_of_int v.vid) ^ ", sizeofness " ^ (sizeofnessToString szness) ^  ")\n");
-                 flush Stdlib.stderr;
-                 (v.vid, szness) :: (remove_assoc v.vid acc))
-            end
-          | Mem(e) -> acc
-         end 
-       | Asm(_, _, _, _, _, l) -> acc
-       | VarDecl(_, l) -> acc
+(* The environment maps local variables to sizeofness; one it lacks is Undet, i.e. some number.
+   We never map one whose address is taken: who knows when it changes. *)
+let updateEnvForInstr env (i: Cil.instr) (gs : Cil.global list) =
+   let forget env lv = match lv with
+       (Var(v), _) -> remove_assoc v.vid env
+     | _ -> env
    in
-   let rec accumulateOverInstrs acc instrs = 
-     (* debug_print 2 "hello from accumulateOverInstrs\n"; flush Pervasives.stderr; *)
-     match instrs with 
-            [] -> acc
-    |  i :: is -> accumulateOverInstrs (accumulateOverOneInstr acc i) is
-   in
-   let rec accumulateOneStatement acc s = 
-      (* debug_print 2 (Pretty.sprint 80
-       (Pretty.dprintf  "Hello from accumulateOneStatement\n\t%a\t\n" d_stmt s)); 
-      flush Pervasives.stderr; *)
-      match s.skind with
-        Instr(is: instr list) -> accumulateOverInstrs acc is
-   (*
-   |    Return(e : exp option, l : location) ->
-   |    Goto(s: stmt ref, l : location) ->
-   |    Break(l : location) ->
-   |    Continue (l : location) ->
-    *) 
-   |    Block(b) -> (* recurse over the block's stmts *) accumulateOverStatements acc b.bstmts gs
-   |    If (e, b1, b2, l, _) -> accumulateOverStatements (accumulateOverStatements acc b2.bstmts gs) b1.bstmts gs
-   |    Switch (e, b, ss, l, _) -> accumulateOverStatements (accumulateOverStatements acc ss gs) b.bstmts gs
-   |    Loop (b, l, _, continueLabel, breakLabel) -> accumulateOverStatements acc b.bstmts gs
-   | _ -> acc
-   in 
-   match stmts with 
-     [] -> acc
-  |  s :: ss -> accumulateOverStatements (accumulateOneStatement acc s) ss gs
+   match i with
+     Set((Var(v), NoOffset), e, _, _) when not v.vglob && not v.vaddrof -> begin
+       match getSizeExpr e env gs with
+           Undet -> remove_assoc v.vid env
+         | szness -> (
+         debug_print 2 ("found some sizeofness in assignment to: " ^ v.vname ^ " (vid " ^ (string_of_int v.vid) ^ ", sizeofness " ^ (sizeofnessToString szness) ^  ")\n");
+         flush Stdlib.stderr;
+         (v.vid, szness) :: (remove_assoc v.vid env))
+     end
+   | Call(Some(lv), _, _, _, _) -> forget env lv
+   | Asm(_, _, outs, _, _, _) -> fold_left (fun env (_, _, lv) -> forget env lv) env outs
+   | _ -> env
 
+let updateEnvForStmt env (s: Cil.stmt) (gs : Cil.global list) = match s.skind with
+     Instr(is) -> fold_left (fun env i -> updateEnvForInstr env i gs) env is
+   | _ -> env
 
-let rec propagateSizeEnv stmts (env : (int * sz) list) (gs : Cil.global list) = accumulateOverStatements env stmts gs
+(* Where two paths meet, a variable keeps only what they agree on. *)
+let joinSizes sz1 sz2 = match (sz1, sz2) with
+     (_, _) when sz1 = sz2 -> sz1
+   | (Existing(ts1, _), Existing(ts2, _)) when ts1 = ts2 -> Existing(ts1, false)
+   | _ -> TooComplex
+
+let joinEnvs env1 env2 =
+   let find vid env = try assoc vid env with Not_found -> Undet in
+   (map (fun (vid, sz) -> (vid, joinSizes sz (find vid env2))) env1)
+   @ (map (fun (vid, sz) -> (vid, joinSizes Undet sz))
+       (filter (fun (vid, _) -> not (mem_assoc vid env1)) env2))
+
+(* Propagate from each statement to its successors, until nothing changes. Returns
+   the environment on entry to each statement, by sid. Joining with what we had can only
+   take a variable towards TooComplex, so this terminates. *)
+let propagateSizeEnv (f : Cil.fundec) (gs : Cil.global list) : (int, (int * sz) list) H.t =
+   let entryEnvs = H.create 17 in
+   let changed = ref true in
+   (match f.sbody.bstmts with [] -> () | s :: _ -> H.replace entryEnvs s.sid []);
+   while !changed do
+     changed := false;
+     iter (fun s -> match H.find_opt entryEnvs s.sid with
+         None -> () (* not reached (yet) *)
+       | Some env ->
+           let exitEnv = updateEnvForStmt env s gs in
+           iter (fun (succ : Cil.stmt) ->
+             let old = H.find_opt entryEnvs succ.sid in
+             let joined = match old with None -> exitEnv | Some o -> joinEnvs o exitEnv in
+             if old <> Some joined then (H.replace entryEnvs succ.sid joined; changed := true)
+           ) s.succs
+     ) f.sallstmts
+   done;
+   entryEnvs
 
 class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
   inherit nopCilVisitor
@@ -691,7 +679,9 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
   (* where we will write our alloc data *)
   val outChannel : out_channel option ref = ref None
   
-  (* the mapping of local variables to their sizeofness *)
+  (* the mapping of local variables to their sizeofness: on entry to
+   * each statement, and before the instruction we are visiting *)
+  val entryEnvs : (int, (int * sz) list) H.t ref = ref (H.create 1)
   val sizeEnv : (int * sz) list ref = ref []
   
   (* the structs we define for synthetic types, and the function each must precede *)
@@ -765,7 +755,7 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
     currentFunc := f;
     Cil.prepareCFG(f);
     Cil.computeCFGInfo f false; 
-    sizeEnv := untilFixedPoint (fun x -> propagateSizeEnv f.sallstmts x fl.globals) []; 
+    entryEnvs := propagateSizeEnv f fl.globals;
     (* if this is an allocation function, make it noinline -- this avoids 
      * the (rare) case where an allocation call is inlined. NOTE that -ffunction-sections
      * added by crunchcc is handling a different case, that of *out-of-line* call sites 
@@ -792,6 +782,7 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
        * The vinst needs to pull the current list out of the ref val. *)
       match outerS.skind with
           Instr(outerIs) -> (
+              sizeEnv := (try H.find !entryEnvs outerS.sid with Not_found -> []);
               instrsToLabel := []; ChangeDoChildrenPost(outerS, fun s ->
                   match s.skind with Instr(_) ->
                     (* We collected some labels. We need to split the list
@@ -837,6 +828,8 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
         | Asm(_, _, _, _, _, l) -> "(assembly) at " ^ l.file ^ ", line: " ^ (string_of_int l.line)
         | VarDecl(_, l) -> "(vardecl) at " ^ l.file ^ ", line: " ^ (string_of_int l.line)
       ) ^ "\n"); flush Stdlib.stderr);
+      let envBefore = !sizeEnv in
+      sizeEnv := updateEnvForInstr envBefore i fl.globals;
       match i with 
       Call(_, funExpr, args, l, _) -> begin
          let handleCall maybeFunvar (functionT : Cil.typ) = begin
@@ -873,7 +866,7 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
                  Sizeof T lets us terminate
                  Sizeof V also lets us terminate
                  Mul where an arg is a Sizeof lets us terminate *)
-              let res = getAllocExpr i maybeFunvar args !sizeEnv functionT fl.globals in
+              let res = getAllocExpr i maybeFunvar args envBefore functionT fl.globals in
               match res with
               | None -> SkipChildren (*this means it's not an allocation function *)
               | Some sz -> begin
