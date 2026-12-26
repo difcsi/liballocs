@@ -118,6 +118,60 @@ void ( __attribute__((constructor(102))) __static_file_allocator_init)(void)
 // we define this a bit closer to the allocating code, but declare it now
 static void free_file_metadata(void *afm);
 
+/* Clients to tell of unloads; see liballocs.h. */
+#define MAX_UNLOAD_CALLBACKS 8
+static void (*unload_callbacks[MAX_UNLOAD_CALLBACKS])(const void *, const void *);
+static _Bool have_unload_callbacks;
+
+__attribute__((visibility("protected")))
+_Bool __liballocs_register_file_unload_callback(void (*fn)(const void *begin, const void *end))
+{
+	for (unsigned i = 0; i < MAX_UNLOAD_CALLBACKS; ++i)
+	{
+		void (*expected)(const void *, const void *) = NULL;
+		if (__atomic_compare_exchange_n(&unload_callbacks[i], &expected, fn, 0,
+			__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+		{
+			__atomic_store_n(&have_unload_callbacks, 1, __ATOMIC_SEQ_CST);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void call_unload_callbacks(struct allocs_file_metadata *afm)
+{
+	/* The link map may be gone already, so get the range from our bigalloc. */
+	struct big_allocation *b = &big_allocations[1];
+	while (!(BIGALLOC_IN_USE(b) && b->allocated_by == &__static_file_allocator
+		&& b->allocator_private == afm)) if (++b == &big_allocations[NBIGALLOCS]) abort();
+	const void *begin = b->begin, *end = ROUND_UP_PTR(b->end, PAGE_SIZE);
+	for (unsigned i = 0; i < MAX_UNLOAD_CALLBACKS; ++i)
+	{
+		void (*fn)(const void *, const void *) = __atomic_load_n(&unload_callbacks[i], __ATOMIC_SEQ_CST);
+		if (!fn) continue;
+		if ((char*) fn >= (char*) begin && (char*) fn < (char*) end)
+		{
+			__atomic_store_n(&unload_callbacks[i], NULL, __ATOMIC_SEQ_CST);
+		}
+		else fn(begin, end);
+	}
+}
+
+/* If anyone wants to know of unloads, a file must go before its munmap: afterwards
+ * another thread may be given its addresses, and a file whose mapping sequence lives
+ * on (e.g. a guard region was added to it) would not go until dlclose() returned.
+ * If the munmap fails, the ld.so has forgotten the file anyway. */
+void __static_file_allocator_notify_munmap(void *addr, size_t length)
+{
+	if (!__atomic_load_n(&have_unload_callbacks, __ATOMIC_SEQ_CST)) return;
+	uintptr_t end = ROUND_UP((uintptr_t) addr + length, PAGE_SIZE);
+	/* Leave bad arguments to the kernel. */
+	if ((uintptr_t) addr % PAGE_SIZE || end < (uintptr_t) addr
+		|| end > (uintptr_t) MAXIMUM_USER_ADDRESS) return;
+	__liballocs_delete_files_within_range(addr, (void*) end);
+}
+
 struct dso_vaddr_bounds
 {
 	uintptr_t lowest_mapped_vaddr;
@@ -597,6 +651,8 @@ _Bool __liballocs_notify_unknown_static_address(const void *addr)
 static void free_file_metadata(void *afm_as_void)
 {
 	struct allocs_file_metadata *afm = (struct allocs_file_metadata *) afm_as_void;
+	/* However a file goes, it ends up here, with the pageindex locked. */
+	if (__atomic_load_n(&have_unload_callbacks, __ATOMIC_SEQ_CST)) call_unload_callbacks(afm);
 	__runt_deinit_file_metadata(&afm->m);
 	__private_free(afm);
 }
@@ -633,12 +689,13 @@ void __static_file_allocator_notify_unload(const char *copied_filename)
 				struct allocs_file_metadata *afm = (struct allocs_file_metadata *) b->allocator_private;
 				if (0 == strcmp(copied_filename, afm->m.filename))
 				{
-					/* unload meta-object */
-					dlclose(afm->meta_obj_handle);
+					void *meta_obj_handle = afm->meta_obj_handle;
 					/* It's a match, so delete. FIXME: don't match by name (fragile);
 					 * load addr is better */
 					__liballocs_delete_bigalloc_at(b->begin, &__static_file_allocator);
 					// this will call the callback free_func we installed in the bigalloc
+					/* unload meta-object, now that no-one needs it */
+					if (meta_obj_handle) dlclose(meta_obj_handle);
 				}
 			}
 		}
