@@ -776,6 +776,7 @@ void *__liballocs_get_specific_by_allocator(const void *obj,
 struct allocsite_entry *__liballocs_find_allocsite_entry_at(
 	const void *allocsite);
 allocsite_id_t __liballocs_allocsite_id(const void *allocsite);
+_Bool __liballocs_allocsite_file_is_known(const void *allocsite);
 struct allocsite_entry *__liballocs_allocsite_entry_by_id(allocsite_id_t id,
 	uintptr_t *out_file_base_addr);
 const void *__liballocs_allocsite_by_id(allocsite_id_t id);
@@ -872,6 +873,23 @@ static inline void __liballocs_detach_manual_dealloc_policy(const void *obj)
     __liballocs_detach_lifetime_policy(MANUAL_DEALLOCATION_POLICY, obj);
 }
 #endif
+
+/* Call 'fn' with the address range of each file that is unloaded, after it is gone
+ * from the program and before its addresses can be another's. The range is all that
+ * the file had mapped, in whole pages. Return 0 if there is no room for another.
+ *
+ * Weak clients should check that this function exists before calling it.
+ *
+ * This is for every file we know, but dlopen() tells us only of the one it opened,
+ * not of those that one needs. If munmap() is not trapped, we call only once dlclose()
+ * is done, when the addresses may have been reused.
+ *
+ * Calls hold the pageindex lock, so no two run at once, and during a dlclose() also
+ * the ld.so's load lock. They may come from within our trap handler for munmap(). So
+ * 'fn' must not call us, malloc() or libdl, nor map or unmap memory, and may take only
+ * a lock of its own that is never held around any of those. It must not touch the
+ * file's memory. If fn's own file is unloaded, fn is forgotten, not called. */
+_Bool __liballocs_register_file_unload_callback(void (*fn)(const void *begin, const void *end));
 
 struct uniqtype *__liballocs_get_or_create_array_type(struct uniqtype *element_t, unsigned array_len);
 struct uniqtype *__liballocs_get_or_create_unbounded_array_type(struct uniqtype *element_t);

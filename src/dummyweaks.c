@@ -300,6 +300,10 @@ __attribute__((visibility("protected")))
 _Bool __liballocs_delete_bigalloc_at(const void *begin, struct allocator *a)
 { return 1; }
 
+__attribute__((visibility("protected")))
+_Bool __liballocs_register_file_unload_callback(void (*fn)(const void *begin, const void *end))
+{ return 0; }
+
 struct alloc_tree_pos;
 struct alloc_tree_link;
 typedef int walk_alloc_cb_t(struct big_allocation *maybe_the_allocation, void *obj, struct uniqtype *t, const void *allocsite, struct alloc_tree_link *cont, void *arg);
@@ -354,6 +358,10 @@ struct allocsite_entry *__liballocs_find_allocsite_entry_at(
 __attribute__((visibility("protected")))
 unsigned short __liballocs_allocsite_id(const void *allocsite)
 { return (unsigned short) -1; }
+
+__attribute__((visibility("protected")))
+_Bool __liballocs_allocsite_file_is_known(const void *allocsite)
+{ return 0; }
 
 __attribute__((visibility("protected")))
 struct allocsite_entry *__liballocs_allocsite_entry_by_id(unsigned short id,
