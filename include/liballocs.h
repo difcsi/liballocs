@@ -776,6 +776,7 @@ void *__liballocs_get_specific_by_allocator(const void *obj,
 struct allocsite_entry *__liballocs_find_allocsite_entry_at(
 	const void *allocsite);
 allocsite_id_t __liballocs_allocsite_id(const void *allocsite);
+_Bool __liballocs_allocsite_file_is_known(const void *allocsite);
 struct allocsite_entry *__liballocs_allocsite_entry_by_id(allocsite_id_t id,
 	uintptr_t *out_file_base_addr);
 const void *__liballocs_allocsite_by_id(allocsite_id_t id);
