@@ -71,7 +71,7 @@ static inline INSERT_TYPE *get_lifetime_insert_info(const void *obj,
 
 	struct big_allocation *maybe_the_allocation;
 	struct allocator *a = leaf_allocator_claiming(obj, &maybe_the_allocation);
-	if (!a || !ALLOCATOR_HANDLE_LIFETIME_INSERT(a)) return NULL;
+	if (!a || !a->has_lifetime_insert) return NULL;
 
 	void *allocstart;
 	struct liballocs_err *err = a->get_info((void *) obj, maybe_the_allocation,

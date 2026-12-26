@@ -297,7 +297,7 @@ long openat_replacement(struct generic_syscall *s)
 }
 
 /* systrap relies on SIGILL always being deliverable (it traps every syscall with
- * ud2). Code that blocks all signals -- e.g. libunwind or Alaska's barrier --
+ * ud2). Code that blocks all signals -- e.g. libunwind or a stop-the-world GC --
  * would block SIGILL too, making the next trapped syscall fatal. So strip SIGILL
  * from any rt_sigprocmask block/setmask request at the syscall-emulation entry.
  * (libsystrap strips it from a new action's sa_mask itself.)
@@ -370,8 +370,8 @@ static _Bool found_a_brk_or_sbrk;
  * But it does mean that libcrunch's stubs library has to call us explicitly. */
 /* Public forwarders for libsystrap's saved-context accessors. The *_internal
  * extractors live in libsystrap but it is linked with --exclude-libs, so they
- * aren't visible to other DSOs; these (exported) forwarders are. Alaska's GC
- * barrier weak-references them to tell when a thread is parked in a syscall. */
+ * aren't visible to other DSOs; these (exported) forwarders are. A GC's
+ * barrier can weak-reference them to tell when a thread is parked in a syscall. */
 void *__systrap_current_saved_sp(void) { return __systrap_saved_sp_internal(); }
 void *__systrap_current_saved_ip(void) { return __systrap_saved_ip_internal(); }
 
@@ -402,7 +402,7 @@ void __liballocs_systrap_init(void)
 	__systrap_post_handling = post_handling;
 	/* Resume clone/clone3 children by rt_sigreturn'ing directly from the copied
 	 * sigframe rather than unwinding the SIGILL handler's epilogue, which races
-	 * under Alaska's clone-site stack layout. See do_clone/do_clone3. */
+	 * under some clone-site stack layouts. See do_clone/do_clone3. */
 	__systrap_clone_child_direct_sigreturn = 1;
 	/* Get a hold of the ld.so's link map entry. How? We get it from the auxiliary
 	 * vector. */
