@@ -31,7 +31,7 @@ all: outdir $(SYMLINKS) liballocs_systrap.o
 # For simplicity, we want to support being invoked before the relevant build
 # has been done. In particular, tests/lib-test relies on being able to trigger a build.
 target_files := $(filter-out liballocs.so allocsld.so,$(SYMLINKS))
-$(foreach f,$(target_files) systrap.o,$(SRCROOT)/build/$(outdir)/$(f)): libbuild
+$(foreach f,$(target_files) systrap.o systrap-resume.o,$(SRCROOT)/build/$(outdir)/$(f)): libbuild
 .PHONY: libbuild
 libbuild:
 	$(MAKE) -C .. SUBDIRS=src $(libbuild_extra)
@@ -64,8 +64,9 @@ allocsld.so:
 # I think a better fix would be to have libcrunch pick up that
 # function from liballocs.a, but that may be fiddly (FIXME), e.g.
 # requiring one-function-per-object or --gc-sections.
-liballocs_systrap.o: $(SRCROOT)/build/$(outdir)/systrap.o
-	ln -sf outdir/$(notdir $<) "$@"
+# It is two objects now, so link them into one.
+liballocs_systrap.o: $(SRCROOT)/build/$(outdir)/systrap.o $(SRCROOT)/build/$(outdir)/systrap-resume.o
+	rm -f "$@" && $(LD) -r -o "$@" $+
 
 clean:
 	rm -f outdir $(SYMLINKS) liballocs_systrap.o liballocs.so

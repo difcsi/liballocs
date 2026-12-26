@@ -54,8 +54,12 @@ int close(int fd);
 		? *(void**) ((uintptr_t) (((s)->saved_context->uc.uc_mcontext).MC_REG(rsp, RSP))) \
 		: (void*) (((s)->saved_context->uc.uc_mcontext).MC_REG(rip, RIP)) ) */
 
-long brk_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long brk_replacement(struct generic_syscall *s, post_handler *post)
+/* A replacement resumes the caller itself: return value in, past the trap. */
+void __liballocs_systrap_resume(struct generic_syscall *s, long ret) __attribute__((visibility("hidden")));
+#define resume __liballocs_systrap_resume
+
+long brk_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long brk_replacement(struct generic_syscall *s)
 {
 	/* Linux gives us the old value on failure, and the new value on success. 
 	 * In other words it always gives us the current sbrk. */
@@ -66,13 +70,13 @@ long brk_replacement(struct generic_syscall *s, post_handler *post)
 	if (&__brk_allocator_notify_brk) __brk_allocator_notify_brk(brk_returned,
 		GUESS_CALLER(s));
 	
-	/* Do the post-handling and resume. */
-	post(s, (long) brk_returned, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, (long) brk_returned);
 	return (long) brk_returned;
 }
 
-long mmap_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long mmap_replacement(struct generic_syscall *s, post_handler *post)
+long mmap_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long mmap_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mmap arguments. */
 	void *addr = (void*) s->args[0];
@@ -98,13 +102,13 @@ long mmap_replacement(struct generic_syscall *s, post_handler *post)
 			caller);
 	}
 
-	/* Do the post-handling and resume. */
-	post(s, (long) ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, (long) ret);
 	return (long) ret;
 }
 
-long munmap_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long munmap_replacement(struct generic_syscall *s, post_handler *post)
+long munmap_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long munmap_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mmap arguments. */
 	void *addr = (void*) s->args[0];
@@ -117,13 +121,13 @@ long munmap_replacement(struct generic_syscall *s, post_handler *post)
 	if (ret == 0 && &__mmap_allocator_notify_munmap) __mmap_allocator_notify_munmap(addr, length, 
 		GUESS_CALLER(s));
 	
-	/* Do the post-handling and resume. */
-	post(s, ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, ret);
 	return ret;
 }
 
-long mremap_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long mremap_replacement(struct generic_syscall *s, post_handler *post)
+long mremap_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long mremap_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mremap arguments. */
 	void *old_addr = (void*) s->args[0];
@@ -162,13 +166,13 @@ long mremap_replacement(struct generic_syscall *s, post_handler *post)
 			(mremap_flags & /*MREMAP_FIXED*/2) ? maybe_new_address : /*MAP_FAILED*/(void*)-1, GUESS_CALLER(s));
 	}
 	
-	/* Do the post-handling and resume. */
-	post(s, (long) ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, (long) ret);
 	return (long) ret;
 }
 
-long mprotect_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long mprotect_replacement(struct generic_syscall *s, post_handler *post)
+long mprotect_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long mprotect_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mprotect arguments. */
 	void *addr = (void*) s->args[0];
@@ -182,12 +186,12 @@ long mprotect_replacement(struct generic_syscall *s, post_handler *post)
 		__mmap_allocator_notify_mprotect(addr, length, prot);
 	}
 
-	post(s, ret, 1);
+	resume(s, ret);
 	return ret;
 }
 
-long open_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long open_replacement(struct generic_syscall *s, post_handler *post)
+long open_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long open_replacement(struct generic_syscall *s)
 {
 	/* Unpack the arguments */
 	const char *path = (const char *) s->args[0];
@@ -199,13 +203,13 @@ long open_replacement(struct generic_syscall *s, post_handler *post)
 	
 	int ret = raw_open(path, flags, mode);
 	
-	/* Do the post-handling and resume. */
-	post(s, ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, ret);
 	return ret;
 }
 
-long openat_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long openat_replacement(struct generic_syscall *s, post_handler *post)
+long openat_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long openat_replacement(struct generic_syscall *s)
 {
 	/* Unpack the arguments */
 	int dirfd = (int) s->args[0];
@@ -218,8 +222,8 @@ long openat_replacement(struct generic_syscall *s, post_handler *post)
 
 	int ret = raw_openat(dirfd, path, flags, mode);
 
-	/* Do the post-handling and resume. */
-	post(s, ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, ret);
 	return ret;
 }
 

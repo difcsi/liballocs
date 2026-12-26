@@ -24,7 +24,7 @@ static void init_uniqtypes(void)
 {
 	auxv_array_uniqtype = __liballocs_get_or_create_array_type(
 			pointer_to___uniqtype__Elf64_auxv_t,
-			__auxv_array_terminator + 1 - __auxv_array_start);
+			__aux_vector_terminator + 1 - __aux_vector_start);
 	env_vector_uniqtype = __liballocs_get_or_create_array_type(
 			pointer_to___uniqtype____PTR_signed_char, 
 			__env_vector_terminator + 1 - __env_vector_terminator);
@@ -51,22 +51,22 @@ static liballocs_err_t get_info(void * obj, struct big_allocation *maybe_bigallo
 	if (!auxv_array_uniqtype) init_uniqtypes();
 	
 	/* Decide whether it falls into the asciiz, auxv_t or ptr vector parts. */
-	if ((char*) obj >= (char*) __auxv_array_start
-			&& (char*) obj <= (char*) __auxv_array_terminator)
+	if ((char*) obj >= (char*) __aux_vector_start
+			&& (char*) obj <= (char*) __aux_vector_terminator)
 	{
 		if (out_type) *out_type = auxv_array_uniqtype;
-		if (out_base) *out_base = __auxv_array_start;
-		if (out_size) *out_size = (__auxv_array_terminator + 1 - __auxv_array_start) * sizeof (Elf64_auxv_t);
+		if (out_base) *out_base = __aux_vector_start;
+		if (out_size) *out_size = (__aux_vector_terminator + 1 - __aux_vector_start) * sizeof (Elf64_auxv_t);
 		if (out_site) *out_site = __program_entry_point;
 		return NULL;
 	}
 	
-	if ((char*) obj >= (char*) __argv_vector_start
-			&& (char*) obj <= (char*) __argv_vector_terminator)
+	if ((char*) obj >= (char*) __arg_vector_start
+			&& (char*) obj <= (char*) __arg_vector_terminator)
 	{
 		if (out_type) *out_type = argv_vector_uniqtype;
-		if (out_base) *out_base = __argv_vector_start;
-		if (out_size) *out_size = (__argv_vector_terminator + 1 - __argv_vector_start) * sizeof (char*);
+		if (out_base) *out_base = __arg_vector_start;
+		if (out_size) *out_size = (__arg_vector_terminator + 1 - __arg_vector_start) * sizeof (char*);
 		if (out_site) *out_site = __program_entry_point;
 		return NULL;
 	}
@@ -111,7 +111,7 @@ void __stack_allocator_notify_init_stack_region(void *begin, void *end);
 static struct big_allocation *our_bigalloc;
 void __auxv_allocator_notify_init_stack_mapping_sequence(struct big_allocation *b)
 {
-	if (!__auxv_array_start) __auxv_allocator_init();
+	if (!__aux_vector_start) __auxv_allocator_init();
 	if (!__auxv_program_argcountp) abort();
 	void *begin = b->begin;
 	void *end = b->end;
@@ -188,8 +188,8 @@ _Bool __auxv_get_asciiz(const char **out_start, const char **out_end, struct uni
 }
 _Bool __auxv_get_argv(const char ***out_start, const char ***out_terminator, struct uniqtype **out_uniqtype)
 {
-	if (out_start) *out_start = __argv_vector_start;
-	if (out_terminator) *out_terminator = __argv_vector_terminator;
+	if (out_start) *out_start = __arg_vector_start;
+	if (out_terminator) *out_terminator = __arg_vector_terminator;
 	if (out_uniqtype) *out_uniqtype = argv_vector_uniqtype;
 	return 1;
 }
@@ -204,8 +204,8 @@ _Bool __auxv_get_env(const char ***out_start, const char ***out_terminator, stru
 
 _Bool __auxv_get_auxv(const Elf64_auxv_t **out_start, Elf64_auxv_t **out_terminator, struct uniqtype **out_uniqtype)
 {
-	if (out_start) *out_start = __auxv_array_start;
-	if (out_terminator) *out_terminator = __auxv_array_terminator;
+	if (out_start) *out_start = __aux_vector_start;
+	if (out_terminator) *out_terminator = __aux_vector_terminator;
 	if (out_uniqtype) *out_uniqtype = auxv_array_uniqtype;
 	return 1;
 }
