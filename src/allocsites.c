@@ -118,6 +118,8 @@ struct allocsite_entry *__liballocs_find_allocsite_entry_at(
 		/* n */ file->allocsites_info->count,
 		proj);
 #undef proj
+	/* We have the nearest entry at or below, which may be for some other site. */
+	if (found && found->allocsite_vaddr != allocsite_vaddr) return NULL;
 	return found;
 }
 
