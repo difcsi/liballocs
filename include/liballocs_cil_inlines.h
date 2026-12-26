@@ -96,7 +96,7 @@ extern inline const void *(__attribute__((always_inline,gnu_inline)) __liballocs
 extern inline const void *(__attribute__((always_inline,gnu_inline)) __liballocs_get_sp)(void)
 {
 	unsigned long our_sp;
-	#ifdef UNW_TARGET_X86
+	#ifdef __i386__
 		__asm__ volatile ("movl %%esp, %0\n" :"=r"(our_sp));
 	#else /* assume X86_64 for now */
 		__asm__ volatile ("movq %%rsp, %0\n" : "=r"(our_sp));

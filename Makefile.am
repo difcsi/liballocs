@@ -35,7 +35,7 @@ my_libdir = $(libdir)
 my_lib_DATA = lib/interp-pad.o
 
 liballocs_includedir = $(includedir)/liballocs
-liballocs_include_HEADERS = include/uniqtype.h include/uniqtype-defs.h include/generic_malloc_index.h include/liballocs.h include/uniqtype-bfs.h include/liballocs_cil_inlines.h include/memtable.h include/fake-libunwind.h include/allocsites.h
+liballocs_include_HEADERS = include/uniqtype.h include/uniqtype-defs.h include/generic_malloc_index.h include/liballocs.h include/uniqtype-bfs.h include/liballocs_cil_inlines.h include/memtable.h include/allocsites.h
 
 include/uniqtype.h include/uniqtype-defs.h:
 	for arg in $(LIBALLOCSTOOL_CFLAGS); do \
@@ -197,9 +197,6 @@ CC CXX CPP CXXFLAGS LDFLAGS LDLIBS
 
 if DEBUG
 export DEBUG = 1
-endif
-if USE_FAKE_LIBUNWIND
-export USE_FAKE_LIBUNWIND = 1
 endif
 if LIFETIME_POLICIES
 export LIFETIME_POLICIES = 1

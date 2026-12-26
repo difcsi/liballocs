@@ -11,6 +11,7 @@
 #include <dlfcn.h>
 #include <link.h>
 #include <unwind.h>
+#include <libunwind.h>
 #include "relf.h"
 #include "vas.h"
 #include "liballocs_private.h"
@@ -46,66 +47,12 @@ void ( __attribute__((constructor(101))) __stackframe_allocator_init)(void)
 	{
 		trying_to_initialize = 1;
 
-#if 0
-		// grab the start of main's stack frame -- we'll use this 
-		// when walking the stack
-		unw_cursor_t cursor;
-		unw_context_t unw_context;
-		int ret = unw_getcontext(&unw_context); assert(ret == 0);
-		ret = unw_init_local(&cursor, &unw_context); assert(ret == 0);
-		char buf[8];
-		unw_word_t ip;
-		unw_word_t sp;
-		unw_word_t bp;
-		_Bool have_bp;
-		_Bool have_name;
-		assert(ret == 0);
-		do
-		{
-			// get bp, sp, ip and proc_name
-			ret = unw_get_proc_name(&cursor, buf, sizeof buf, NULL); have_name = (ret == 0 || ret == -UNW_ENOMEM);
-			buf[sizeof buf - 1] = '\0';
-			// if (have_name) fprintf(get_stream_err(), "Saw frame %s\n", buf);
-
-			ret = unw_get_reg(&cursor, UNW_REG_IP, &ip); assert(ret == 0);
-			ret = unw_get_reg(&cursor, UNW_REG_SP, &sp); assert(ret == 0);
-			ret = unw_get_reg(&cursor, UNW_TDEP_BP, &bp); have_bp = (ret == 0);
-		} while ((!have_name || 0 != strcmp(buf, "main")) && 
-			(ret = unw_step(&cursor)) > 0);
-
-		// have we found main?
-		if (have_name && 0 == strcmp(buf, "main"))
-		{
-			// did we get its bp?
-			if (!have_bp)
-			{
-				// try stepping once more
-				ret = unw_step(&cursor);
-				if (ret == 0)
-				{
-					ret = unw_get_reg(&cursor, UNW_REG_SP, &bp);
-				}
-
-				if (ret == 0) have_bp = 1;
-			}
-
-			if (have_bp)
-			{
-				__liballocs_main_bp = (void*) (intptr_t) bp;
-			}
-			else
-			{
-				// underapproximate bp as the sp
-				__liballocs_main_bp = (void*) (intptr_t) sp;
-			}
-		}
-#endif
 		if (__liballocs_main_bp == 0) 
 		{
 			// underapproximate bp as our current sp!
 			debug_printf(1, "Warning: using egregious approximation for bp of main().\n");
-			unw_word_t our_sp;
-		#ifdef UNW_TARGET_X86
+			uintptr_t our_sp;
+		#ifdef __i386__
 			__asm__ ("movl %%esp, %0\n" :"=r"(our_sp));
 		#else // assume X86_64 for now
 			__asm__("movq %%rsp, %0\n" : "=r"(our_sp));
