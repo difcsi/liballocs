@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <stddef.h>
 #include <link.h>
 #include <dlfcn.h>
@@ -81,8 +82,29 @@ static void canonicalise_uniqtype(struct uniqtype *u, ElfW(Sym) *s,
 	}
 }
 
+struct canon_walk
+{
+	struct link_map *l;
+	struct canon_pair *map;
+	unsigned nmap, ndefs;
+};
+/* Register every name, aliases included; but only definitions can be
+ * duplicates needing a map entry (an alias's object is handled under its
+ * own, codeful name). */
+static int register_symbol(ElfW(Sym) *s, const char *name, uint32_t hash, void *arg)
+{
+	struct canon_walk *w = arg;
+	struct uniqtype *own = (struct uniqtype *) (w->l->l_addr + s->st_value);
+	struct uniqtype *canonical = __liballocs_uniqtype_registry_register_hashed(name, hash, own);
+	if (!__liballocs_uniqtype_sym_is_definition(s, name)) return 0;
+	++w->ndefs;
+	if (canonical != own) w->map[w->nmap++] = (struct canon_pair) { own, canonical };
+	return 0;
+}
 void canonicalise_meta_dso(struct link_map *l)
 {
+	struct timespec t_start;
+	clock_gettime(CLOCK_MONOTONIC, &t_start);
 	ElfW(Sym) *dynsym = get_dynsym(l);
 	unsigned char *dynstr = get_dynstr(l);
 	unsigned long nsyms = dynamic_symbol_count(l->l_ld, l);
@@ -90,24 +112,16 @@ void canonicalise_meta_dso(struct link_map *l)
 
 	struct canon_pair *map = __private_malloc(nsyms * sizeof (struct canon_pair));
 	if (!map) return;
-	unsigned nmap = 0, ndefs = 0;
-	for (unsigned long i = 1; i < nsyms; ++i)
-	{
-		ElfW(Sym) *s = &dynsym[i];
-		const char *name = (const char *) dynstr + s->st_name;
-		if (!__liballocs_uniqtype_sym_is_uniqtype(s, name)) continue;
-		/* Register every name, aliases included; but only definitions can
-		 * be duplicates needing a map entry  */
-		struct uniqtype *own = (struct uniqtype *) (l->l_addr + s->st_value);
-		struct uniqtype *canonical = __liballocs_uniqtype_registry_register(name, own);
-		if (!__liballocs_uniqtype_sym_is_definition(s, name)) continue;
-		++ndefs;
-		if (canonical == own) continue;
-		map[nmap++] = (struct canon_pair) { own, canonical };
-	}
+	struct canon_walk w = { l, map, 0, 0 };
+	__liballocs_uniqtype_for_each_symbol(l, register_symbol, &w);
+	unsigned nmap = w.nmap, ndefs = w.ndefs;
+	struct timespec t_mid;
+	clock_gettime(CLOCK_MONOTONIC, &t_mid);
 	if (nmap > 0)
 	{
 		sort_pairs(map, nmap);
+		/* Rewriting needs no hashes, so one plain pass over the symbol table
+		 * covers the definitions and the tables that hold uniqtype pointers. */
 		for (unsigned long i = 1; i < nsyms; ++i)
 		{
 			ElfW(Sym) *s = &dynsym[i];
@@ -148,7 +162,12 @@ void canonicalise_meta_dso(struct link_map *l)
 			}
 		}
 	}
-	debug_printf(3, "canonicalised meta-DSO %s: %u of %u uniqtype definitions were duplicates\n",
-		l->l_name, nmap, ndefs);
+	struct timespec t_end;
+	clock_gettime(CLOCK_MONOTONIC, &t_end);
+#define US_BETWEEN(a, b) ((long) (((b).tv_sec - (a).tv_sec) * 1000000L + ((b).tv_nsec - (a).tv_nsec) / 1000))
+	debug_printf(3, "canonicalised meta-DSO %s: %u of %u uniqtype definitions were duplicates (%ld us: %ld register, %ld rewrite)\n",
+		l->l_name, nmap, ndefs,
+		US_BETWEEN(t_start, t_end), US_BETWEEN(t_start, t_mid), US_BETWEEN(t_mid, t_end));
+#undef US_BETWEEN
 	__private_free(map);
 }

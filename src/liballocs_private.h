@@ -222,8 +222,18 @@ int load_and_init_all_metadata_for_one_object(struct dl_phdr_info *info, size_t 
 int find_and_open_meta_libfile(struct allocs_file_metadata *meta) __attribute__((visibility("hidden")));
 void canonicalise_meta_dso(struct link_map *l) __attribute__((visibility("hidden")));
 struct uniqtype *__liballocs_uniqtype_registry_register(const char *name, struct uniqtype *u) __attribute__((visibility("hidden")));
+/* The same, for a caller that already has the name's GNU hash (dl_new_hash);
+ * its low bit is ignored, so a value from an object's .gnu.hash chain array
+ * serves as it is. */
+struct uniqtype *__liballocs_uniqtype_registry_register_hashed(const char *name, uint32_t gnu_hash, struct uniqtype *u) __attribute__((visibility("hidden")));
 struct uniqtype *__liballocs_uniqtype_registry_lookup(const char *name) __attribute__((visibility("hidden")));
 _Bool __liballocs_uniqtype_sym_is_uniqtype(ElfW(Sym) *s, const char *name) __attribute__((visibility("hidden")));
+/* Calls cb for every uniqtype symbol (definition or alias) of l, with the
+ * symbol's GNU hash, low bit cleared, taken from l's .gnu.hash chain array
+ * when l has one and computed with dl_new_hash otherwise. Stops early on a
+ * nonzero return and returns it; 0 otherwise. */
+typedef int uniqtype_sym_cb(ElfW(Sym) *s, const char *name, uint32_t gnu_hash_masked, void *arg);
+int __liballocs_uniqtype_for_each_symbol(struct link_map *l, uniqtype_sym_cb *cb, void *arg) __attribute__((visibility("hidden")));
 _Bool __liballocs_uniqtype_sym_is_definition(ElfW(Sym) *s, const char *name) __attribute__((visibility("hidden")));
 
 void __notify_copy(void *dest, const void *src, unsigned long n);
