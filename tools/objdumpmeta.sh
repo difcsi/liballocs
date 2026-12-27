@@ -66,6 +66,13 @@ case "$filetype" in
     ;;
 esac
 
+# objdump and addr2line also look for .build-id/xx/yyyy.debug under the working directory
+inputfile="$( realpath -s "$inputfile" )"
+debug_file="$( resolve_build_id "$inputfile" "$( read_build_id "$inputfile" )" )"
+in_debug_root () {
+    ( cd "${debug_file%/.build-id/*}" && "$@" )
+}
+
 echo "objdumpmeta has meta_instr_regexp: $meta_instr_regexp" 1>&2
 
 case "$( file "$inputfile" | grep reloc )" in
@@ -105,7 +112,7 @@ echo "$allocsites_tmpfile"
 
 # read the whole objdump to a temporary file, to avoid re-disassembling
 get_objdump () {
-objdump --line-numbers --prefix-addresses --show-raw-insn ${disassembly_opts} -S "$inputfile" | \
+in_debug_root objdump --line-numbers --prefix-addresses --show-raw-insn ${disassembly_opts} -S "$inputfile" | \
    apply_relocs
 }
 make_objdump_tmpfile () {

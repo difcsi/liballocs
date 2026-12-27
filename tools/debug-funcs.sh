@@ -95,6 +95,11 @@ find_debug_file_for () {
     file="$1"
     # handle the case where there's no DWARF in the file, but is a debug link
     if ! readelf -wi "$file" | grep -m1 . >/dev/null; then
+        if resolved_build_id="$( resolve_build_id "$file" "$( read_build_id "$file" )" )"; then
+            echo "Resolved build_id to: $resolved_build_id" 1>&2
+            echo "$resolved_build_id"
+            return 0
+        fi
         debuglink_val="$( read_debuglink "$file" )"
         if [ -n "$debuglink_val" ]; then
             echo "Read debuglink val: $debuglink_val" 1>&2
@@ -102,16 +107,8 @@ find_debug_file_for () {
             echo "Resolved debuglink to: $resolved_debuglink" 1>&2
             echo "$resolved_debuglink"
         else
-            build_id_val="$( read_build_id "$file" )"
-            if [ -n "$build_id_val" ]; then
-                echo "Read build ID val: $build_id_val" 1>&2
-                resolved_build_id="$( resolve_build_id "$file" "$debuglink_val" )"
-                echo "Resolved build_id to: $resolved_build_id" 1>&2
-                echo "$resolved_build_id"
-            else
-                echo "No debuglink or build ID found" 1>&2
-                echo "$file"
-            fi
+            echo "No debug file found by debuglink or build ID" 1>&2
+            echo "$file"
         fi
     else
         echo "$file"
@@ -189,30 +186,24 @@ resolve_debuglink () {
     return 1
 }
 
-# How to build the path from the build ID? GDB docs say we
-# have to try:
-# the directory of the executable file, then
-# in a subdirectory of that directory named .debug, and finally
-# under each one of the global debug directories,
-#      in a subdirectory whose name is identical to
-#      the leading directories of the executable’s absolute file name. */
+# the same places as in sticky_root_die::open_debug_via_build_id()
 resolve_build_id () {
-    obj="$1"
-    debuglink_value="$2"
-    
-    #canon_obj_path="$( readlink -f "$obj" )"
-    canon_obj_path="$obj"
+    build_id_value="$2"
+    test -n "$build_id_value" || return 1
 
-    for candidate in "$( dirname "$canon_obj_path" )/.debug/$debuglink_value" \
-       /usr/lib/debug"$( dirname ${canon_obj_path} )"/$debuglink_value \
-       /usr/lib/debug/.build-id/*/$debuglink_value; do
+    while IFS= read -r root; do
+        test -n "$root" || continue
+        candidate="$root/.build-id/$( echo "$build_id_value" | head -c2 )/$( echo "$build_id_value" | tail -c+3 ).debug"
         if contains_debug_symbols "$candidate"; then
-            echo "detected debug info within debuglink $debuglink_value resolved at $candidate" 1>&2
+            echo "detected debug info for build ID $build_id_value at $candidate" 1>&2
             echo "$candidate"
             return 0
         fi
-    done
-    
+    done <<EOF
+$( echo "$LIBALLOCS_DEBUG_PATH" | tr ':' '\n' )
+/usr/lib/debug
+EOF
+
     return 1
 }
 
