@@ -159,6 +159,7 @@ define exit-zero-case-names
 allocsld-as-ldso \
 anon-aliases \
 stack-walk \
+thread-stacks \
 no-unbind-self \
 sloppy-dumptypes \
 section-group \
