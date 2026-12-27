@@ -89,12 +89,27 @@ def cache_dir():
             sys.exit("allocs-fetch-meta: no place for the cache: neither XDG_CACHE_HOME nor HOME is an absolute path")
     return base + "/liballocs/meta-" + version
 
-def refuse_foreign(cache):
-    ours, we = os.path.dirname(cache), os.geteuid()
-    for directory, owners in (os.path.dirname(ours), (we, 0)), (ours, (we,)), (cache, (we,)):
-        with contextlib.suppress(FileNotFoundError):
-            if os.stat(directory).st_uid not in owners:
-                sys.exit("allocs-fetch-meta: the cache directory %s belongs to another user" % directory)
+# the rule in is_controlled_by_others(), and after mkdir, which may have found somebody else's: not even root's
+def refuse_controlled_by_others(cache, made=False):
+    own, directory, problem = (cache, os.path.dirname(cache)), cache, None
+    while not problem:
+        try:
+            s = os.stat(directory)
+            if directory in own:
+                forbidden = stat.S_IWGRP | stat.S_IWOTH
+            else:
+                forbidden = 0 if s.st_mode & stat.S_ISVTX else stat.S_IWOTH
+            if s.st_uid != os.geteuid() and (s.st_uid != 0 or made and directory in own):
+                problem = directory + " belongs to another user"
+            elif s.st_mode & forbidden:
+                problem = "others can write to %s (chmod -R go-w)" % directory
+            elif directory not in own:
+                return
+        except FileNotFoundError:
+            if os.path.islink(directory):
+                problem = directory + " is a dangling link"
+        directory = os.path.dirname(directory)
+    sys.exit("allocs-fetch-meta: not using the cache %s: %s" % (cache, problem))
 
 def is_dynamic(path):
     try:
@@ -479,10 +494,10 @@ def main():
     sys.stdout.reconfigure(errors="surrogateescape")
 
     cache = cache_dir()
-    if not args.install:
-        refuse_foreign(cache)
+    refuse_controlled_by_others(cache)
     for d in "tmp", "locks":
         os.makedirs(cache + "/" + d, exist_ok=True)
+    refuse_controlled_by_others(cache, made=True)
     remove_leftovers(cache)
 
     failed = False
