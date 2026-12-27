@@ -259,7 +259,9 @@ It takes the debugging information from the binary itself, from debug
 files on your machine, or failing that from the debuginfod servers listed
 in `DEBUGINFOD_URLS` (for this you need `debuginfod-find`). It needs
 `python3`, `make` and a C compiler, and the C library can take it a minute
-or two. The metadata goes in `~/.cache/liballocs`, or in
+or two. If `dwz` moved part of the debugging information to a file that
+several binaries share, as in many distributions' packages, it finds or
+downloads that file too. The metadata goes in `~/.cache/liballocs`, or in
 `$XDG_CACHE_HOME/liballocs` if that is set, and the run-time finds it
 there. To undo everything, delete that directory; it also has what older
 versions made. The downloads are in `debuginfod-find`'s own cache (by
