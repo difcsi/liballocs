@@ -31,8 +31,9 @@ const char *ensure_meta_base(void)
 	return meta_base;
 }
 
-/* Not there in allocsld, which lacks the libc functions it needs. */
-extern const char *meta_user_cache_dir(void) __attribute__((weak));
+/* Not there in allocsld, which lacks the libc functions they need. */
+extern const char *meta_user_cache_dir_to_read(void) __attribute__((weak));
+extern _Bool is_only_ours(const struct stat *statbuf) __attribute__((weak));
 
 #define PATH_BUFFER_SIZE 4096
 
@@ -93,7 +94,7 @@ int find_and_open_meta_libfile(struct allocs_file_metadata *meta)
 	 * in the hello-build-ID test case.) */
 	char zero_build_id[20]; bzero(zero_build_id, sizeof zero_build_id);
 	_Bool have_build_id = (0 != memcmp(zero_build_id, meta->m.build_id, sizeof zero_build_id));
-	const char *user_cache_dir = (have_build_id && &meta_user_cache_dir) ? meta_user_cache_dir() : NULL;
+	const char *user_cache_dir = (have_build_id && &meta_user_cache_dir_to_read) ? meta_user_cache_dir_to_read() : NULL;
 	/* meta_libfile_name_* want to write into a buffer. One will do, as we
 	 * are only interested in one candidate at a time. */
 	char path[PATH_BUFFER_SIZE];
@@ -130,6 +131,12 @@ int find_and_open_meta_libfile(struct allocs_file_metadata *meta)
 		if (ret != 0)
 		{
 			debug_printf(1, "Could not fstat meta-DSO `%s' (%s)\n", candidate, strerror(errno));
+			close(fd_meta);
+			fd_meta = -1; continue;
+		}
+		if (i == 2 && !is_only_ours(&statbuf_meta))
+		{
+			debug_printf(0, "Declining to load meta-DSO `%s' which another user owns or can write\n", candidate);
 			close(fd_meta);
 			fd_meta = -1; continue;
 		}

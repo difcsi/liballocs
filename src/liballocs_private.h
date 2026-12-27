@@ -75,6 +75,10 @@ extern const char *meta_base;
 extern unsigned meta_base_len;
 const char *ensure_meta_base(void) __attribute__((visibility("hidden")));
 const char *meta_user_cache_dir(void) __attribute__((visibility("hidden")));
+/* NULL also if somebody else could still make that directory. */
+const char *meta_user_cache_dir_to_read(void) __attribute__((visibility("hidden")));
+struct stat;
+_Bool is_only_ours(const struct stat *statbuf) __attribute__((visibility("hidden")));
 
 /* Not librunt's, whose buffer all threads share. This one lives until the end of the enclosing block. */
 #define realpath_quick(arg) realpath((arg), (char[4096]){0})
