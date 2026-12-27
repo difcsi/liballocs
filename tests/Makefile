@@ -168,6 +168,7 @@ lib-test \
 forward-decls \
 metavec-layout \
 packed-seq-walk \
+walk-allocations \
 hello-via-wrapper \
 hello-environ \
 ifunc

@@ -189,5 +189,6 @@ struct allocator __static_segment_allocator = {
 	.name = "static-segment",
 	.is_cacheable = 1,
 	.get_info = get_info,
-	.get_type = get_type
+	.get_type = get_type,
+	.walk_allocations = __liballocs_walk_child_bigallocs
 };

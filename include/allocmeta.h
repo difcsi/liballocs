@@ -314,6 +314,10 @@ fun(void,                    register_suballoc,arg(struct allocated_chunk *,star
  * the refactoring to take these arguments consistently.
  * NOTE that maybe_the_allocation args might not be going far
  * enough... do we want maybe_the_allocation_or_arena? */
+/* Walks give a live view: what is called back was allocated a moment ago, but
+ * may be gone by now, so be careful if reading it. Walk { NULL, 0 } to walk the
+ * whole process. The link's containee_coord is the bigalloc number of a child
+ * bigalloc; otherwise it is one plus the index in the allocator's own records. */
 typedef int walk_alloc_cb_t(struct big_allocation *maybe_the_allocation, void *obj,
    struct uniqtype *t, const void *allocsite, struct alloc_tree_link *link_to_here, void *arg);
 /* An 'imposed child bigalloc' is a child c of bigalloc b
@@ -321,15 +325,10 @@ typedef int walk_alloc_cb_t(struct big_allocation *maybe_the_allocation, void *o
  * In other words, te allocator that is nominally managing
  * the space knows nothing about this particular occupant.
  * One example is how the initial stack is imposed on the auxv,
- * which knows nothing about it. There are few or no other
- * examples as yet, but it seems worth retaining this case.
+ * which knows nothing about it.
  * (We needed this wacky stack/auxv case because the two can
  * share the same page of memory, and we have an invariant that
  * memory-mapping-sequence bigallocs are page-aligned.) */
-enum
-{
-	ALLOC_WALK_BIGALLOC_IMPOSED_CHILDREN = 0x1
-};
 #define ALLOC_REFLECTIVE_API(fun, arg) \
 fun(struct uniqtype *  ,get_type,      arg(void *, obj)) /* what type? */ \
 fun(void *             ,get_base,      arg(void *, obj))  /* base address? */ \

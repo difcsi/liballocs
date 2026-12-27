@@ -10,12 +10,10 @@
  *   a given containment context (bigalloc, mostly -- see below about uniqtype).
  *      - if there are 'imposed child bigallocs', i.e. child
  *        bigallocs that are not allocated_by that allocator,
- *        it will *not* walk them. These are rare... 'stackframe
- *        within auxv' is probably the only case to date.
+ *        it will *not* walk them.
  * - the *top-level* walk_allocations function, below, can walk
- *   allocations in any containment context (by delegating to the
- *   appropriate allocator, but also optionally *will* walk imposed
- *   children, if given the right flag.
+ *   allocations in any containment context, by walking the imposed
+ *   children itself and delegating the rest to the appropriate allocator.
  * - iterating contained subobjects within a uniqtype is currently
  *   a separate case but should eventually become just another allocator.
  * Given a bigalloc, there are two kinds of allocation to walk:
@@ -32,11 +30,130 @@
  * Now think ahead to a near future where we have __uniqtype_allocator.
  * Given a uniqtype, the allocations to walk are its subobjects.
  * There is no bigalloc; there is a uniqtype *and* a base address.
- * So we pass two pointers; in the bigalloc case we pass some flags.
- * Since uniqtypes are always aligned addresses, we ensure all 'flags'
- * have LSB set, and one or more flags is compulsory, so we can
- * disambiguate a bigalloc call even in this top-level function.
  */
+struct walk_child
+{
+	struct big_allocation *b;
+	void *begin;
+	void *end;
+};
+static void maybe_add_child(struct big_allocation *c, void *begin, void *end,
+	struct walk_child *batch, unsigned *p_n)
+{
+	if ((uintptr_t) c->begin < (uintptr_t) begin || (uintptr_t) c->begin >= (uintptr_t) end) return;
+	unsigned i = *p_n;
+	if (i < WALK_BATCH) ++*p_n;
+	else if ((uintptr_t) c->begin >= (uintptr_t) batch[--i].begin) return;
+	for (; i > 0 && (uintptr_t) batch[i-1].begin > (uintptr_t) c->begin; --i) batch[i] = batch[i-1];
+	batch[i] = (struct walk_child) { c, c->begin, c->end };
+}
+#define IS_IMPOSED(c, parent) (!(parent)->suballocator || (c)->allocated_by != (parent)->suballocator)
+/* Siblings are not kept in address order, so find the lowest ones each time.
+ * The caller holds the lock. */
+static unsigned get_children(struct big_allocation *b, _Bool imposed, void *begin, void *end,
+	struct walk_child *batch)
+{
+	unsigned n = 0;
+	if (!b)
+	{
+		for (struct big_allocation *c = &big_allocations[1]; c != &big_allocations[NBIGALLOCS]; ++c)
+		{
+			if (BIGALLOC_IN_USE(c) && !c->parent) maybe_add_child(c, begin, end, batch, &n);
+		}
+	}
+	else for (struct big_allocation *c = BIDX(b->first_child); c; c = BIDX(c->next_sib))
+	{
+		if (IS_IMPOSED(c, b) == imposed) maybe_add_child(c, begin, end, batch, &n);
+	}
+	return n;
+}
+static int call_back_on_children(struct alloc_tree_pos *pos, struct walk_child *batch, unsigned n,
+	walk_alloc_cb_t *cb, void *arg)
+{
+	int ret = 0;
+	for (unsigned i = 0; i < n && !ret; ++i)
+	{
+		struct alloc_tree_link link = {
+			.container = { pos->base, pos->bigalloc_or_uniqtype },
+			.containee_coord = IDXB(batch[i].b)
+		};
+		ret = cb(batch[i].b, batch[i].begin, NULL /* FIXME: type */, NULL /* FIXME: allocsite */,
+			&link, arg);
+	}
+	return ret;
+}
+int __liballocs_walk_child_bigallocs(struct alloc_tree_pos *pos,
+	walk_alloc_cb_t *cb, void *arg, void *begin, void *end)
+{
+	struct big_allocation *b = BOU_BIGALLOC(pos->bigalloc_or_uniqtype);
+	struct walk_child batch[WALK_BATCH];
+	unsigned n;
+	int ret = 0;
+	do
+	{
+		__liballocs_lock();
+		n = __liballocs_pos_is_live(pos) ? get_children(b, 0, begin, end, batch) : 0;
+		__liballocs_unlock();
+		ret = call_back_on_children(pos, batch, n, cb, arg);
+		if (n) begin = (char*) batch[n-1].begin + 1;
+	} while (n == WALK_BATCH && !ret);
+	return ret;
+}
+/* Walk the imposed children, and get the suballocator (if any) to walk what
+ * lies between them. If b is null, walk the top level. */
+static int walk_bigalloc(struct alloc_tree_pos *pos, struct big_allocation *b,
+	walk_alloc_cb_t *cb, void *arg, void *begin, void *end)
+{
+	struct walk_child batch[WALK_BATCH];
+	int (*walk_suballocs)(struct alloc_tree_pos *, walk_alloc_cb_t *, void *, void *, void *) = NULL;
+	const char *unwalkable = NULL;
+	unsigned n = 0;
+	_Bool started = 0;
+	int ret;
+	do
+	{
+		__liballocs_lock();
+		if (b && !__liballocs_pos_is_live(pos)) { __liballocs_unlock(); return 0; }
+		if (b && !started)
+		{
+			if (!end || (uintptr_t) end > (uintptr_t) b->end) end = b->end;
+			if (b->suballocator)
+			{
+				walk_suballocs = b->suballocator->walk_allocations;
+				if (!walk_suballocs)
+				{
+					unwalkable = b->suballocator->name;
+					walk_suballocs = __liballocs_walk_child_bigallocs;
+				}
+			}
+			for (struct big_allocation *c = BIDX(b->first_child); c; c = BIDX(c->next_sib))
+			{
+				if (IS_IMPOSED(c, b) && (uintptr_t) c->begin < (uintptr_t) begin
+						&& (uintptr_t) c->end > (uintptr_t) begin) { begin = c->end; break; }
+			}
+		}
+		started = 1;
+		n = get_children(b, 1, begin, end, batch);
+		__liballocs_unlock();
+		if (unwalkable) debug_printf(0, "walk: allocator \"%s\" has no walk_allocations, "
+			"so its smaller allocations are not listed\n", unwalkable);
+		unwalkable = NULL;
+		for (unsigned i = 0; i < n; ++i)
+		{
+			if (walk_suballocs && (uintptr_t) begin < (uintptr_t) batch[i].begin)
+			{
+				ret = walk_suballocs(pos, cb, arg, begin, batch[i].begin);
+				if (ret) return ret;
+			}
+			ret = call_back_on_children(pos, &batch[i], 1, cb, arg);
+			if (ret) return ret;
+			begin = batch[i].end;
+		}
+	} while (n == WALK_BATCH);
+	if (walk_suballocs && (uintptr_t) begin < (uintptr_t) end) return walk_suballocs(pos, cb, arg, begin, end);
+	return 0;
+}
+
 int __liballocs_walk_allocations(
 	struct alloc_tree_pos *scope,
 	walk_alloc_cb_t *cb,
@@ -45,135 +162,17 @@ int __liballocs_walk_allocations(
 	void *maybe_range_end
 )
 {
-	/* If we are asked to walk children of a bigalloc,
-	 * not of a uniqtype, then
-	 *
-	 * - the bigalloc may have a type, in which case
-	 *    - it must NOT have suballocation
-	 *    - it must NOT have child allocations
-	 *    - we delegate to the uniqtype walker and that's it
-	 *    - FIXME: I don't think we do that right now. Unless
-	 *      our bou is a uniqtype... can we represent the context
-	 *      as "the whole of this bigalloc"?
-	 * - the bigalloc may have suballocations *and* children
-	 *    - flags determine which one(s) we walk (can be both)
-	 * - the bigalloc may have only children
-	 *    - we still honor the flags
-	 *
-	 * Given just an alloc_tree_path, where do we get
-	 * our flags from? We can include flags in the uniqtype
-	 * as it is always 8-byte-aligned. */
 	assert(scope);
-	uintptr_t flags = (scope->bigalloc_or_uniqtype & UNIQTYPE_PTR_MASK_FLAGS);
-	/* Currently we
-	 * - walk child bigallocs (if asked), then
-	 * - walk suballocator allocations (if asked), then
-	 * - walk uniqtype substructure.
-	 * BUT
-	 * - we want a depth-first walk to be possible
-	 *   which visits allocations at any depth in increasing address order.
-	 * - That means we MAY need to interleave the bigalloc-walking
-	 *   with the suballoc-walking.
-	 *   One way: accept a range, and walk within that range; use bigalloc start/end to break up.
-	 * - SANITY: when do we have a mix of child bigallocs and ordinary allocs?
-	 *
-	 * The wackiest cases are
-	 * - promoted malloc chunks, which may or may not be suballoc-d from
-	 * - auxv containing the initial stack, rather
-	 *   than the other way around, which was so that stackframe could be
-	 *   stack's suballocator.
-	 * - packed_sequence instances -- these may have a type, but also have a
-	 *   bigalloc that knows more fine-grained types. The allocator may not
-	 *   know about them.
-	 
-	 * From auxv.c:
-	 * Don't record the stack allocator as a suballocator; child bigallocs
-	 * fill this function for us. Suballocators only make sense at the leaf
-	 * level, when you can say "anything smaller than us is managed by this
-	 * allocator". Child bigallocs can be sized precisely, leaving our auxv
-	 * "crack" modelled with precise bounds, which is exactly what we need 
-	 * as the auxv is often less than a whole page. The stack will always be
-	 * a bigalloc, and having it as our child is how we carve out this
-	 * not-page-boundaried region as the auxv.
-
-	 * So here we have the auxv mostly-covered by a child bigalloc that is
-	 * the stack, which is suballocated by the stackframe. If we wanted to
-	 * walk the auxv depth-first, what would we need to do?
-	 * And let's imagine (falsely) that there is stuff at the end of the auxv
-	 * too.
-	 * We would need exactly to interleave the walking of child small allocs
-	 * with the walking of the child bigalloc. Using the 'range' arguments is
-	 * probably the right thing here. Remember that 'walk_allocations' is a
-	 * primitive which allocators can reasonably provide, but which client code
-	 * is unlikely to call directly - walk_df is much more useful.
-	 *
-	 * So what about *non*-imposed child bigallocs? We seem to be expecting the
-	 * 'promoting' allocator to notice that there's a bigalloc and interleave
-	 * that. But is that reasonable? If it promoted the chunk, then fine. But
-	 * we seem to have cases where that's not so, e.g. in the ELF elements
-	 * allocator. There we try to promote a section simply by creating a new
-	 * bigalloc that hangs in the relevant place. But it doesn't show up as
-	 * imposed... why not? That would mean
-	 * b->suballocator || child->allocated_by != b->suballocator
-	 * ... but what is b? it's the ELF file bigalloc, and its suballocator is __elf_elements_allocator
-	 * ... and 'child' is the new bigalloc for the section, and allocated_by is ^^ that too.
-	 * So it's not considered imposed.
-	 */
 	int ret = 0;
-	void *walked_up_to = maybe_range_begin ?: scope->base;
-	/* Our path to the child needs an 'encl'. Or does it?
-	 * 'encl' means 'path_to_container'. */
+	if (!scope->bigalloc_or_uniqtype)
+	{
+		return walk_bigalloc(scope, NULL, cb, arg, maybe_range_begin,
+			maybe_range_end ?: (void*) -1);
+	}
 	if (BOU_IS_BIGALLOC(scope->bigalloc_or_uniqtype))
 	{
-		struct big_allocation *b = BOU_BIGALLOC(scope->bigalloc_or_uniqtype);
-		assert(b->begin == scope->base);
-		struct alloc_tree_path new_cont = {
-			.to_here = (struct alloc_tree_link) {
-				.container = (struct alloc_tree_pos) {
-					.base = b->begin,
-					.bigalloc_or_uniqtype = (uintptr_t) b /* no flags set */
-				},
-				.containee_coord = 1
-			},
-			.encl = NULL,
-			.encl_depth = 0
-		};
-		if (flags & ALLOC_WALK_BIGALLOC_IMPOSED_CHILDREN)
-		{
-			// we are asked to walk the allocations under b in the allocation tree
-			/* To walk the imposed children, we need to divide the range up into
-			 * chunks for each imposed child. FIXME: this is racy, but imposed
-			 * children are rare and come/go/move even more rarely. */
-			for (struct big_allocation *child = BIDX(b->first_child); child;
-				walked_up_to = child->end,
-				child = BIDX(child->next_sib),
-				++new_cont.to_here.containee_coord)
-			{
-				// skip any that don't fall within our range
-				if ((uintptr_t) child->end <= (uintptr_t) walked_up_to) continue;
-				if (maybe_range_end && (uintptr_t) child->begin > (uintptr_t) maybe_range_end) continue;
-				if (!b->suballocator || child->allocated_by != b->suballocator)
-				{
-					// it's an imposed child
-					// 1. walk non-i.c. suballocations
-					// NOTE: this will override the 'coord' as it calls the cb
-					// for its own children; we only pass coords for bigallocs
-					// or for uniqtype containeds
-					ret = b->suballocator->walk_allocations(&new_cont.to_here.container, cb, arg,
-						walked_up_to, child->begin);
-					if (ret != 0) return ret;
-					// 2. walk the i.c.
-					ret = cb(b, b->begin, NULL /* FIXME: type */, NULL /* FIXME: allocsite */,
-						&new_cont.to_here, arg);
-					if (ret != 0) return ret;
-				}
-			}
-		}
-		// now there is a range, either from the beginning or from the last i.c.,
-		// to the end, that we haven't walked yet and which by definition only contains normal children
-		ret = b->suballocator->walk_allocations(&new_cont.to_here.container, cb, arg,
-			walked_up_to, maybe_range_end ?: b->end);
-		return ret;
+		return walk_bigalloc(scope, BOU_BIGALLOC(scope->bigalloc_or_uniqtype), cb, arg,
+			maybe_range_begin ?: scope->base, maybe_range_end);
 	}
 	// if we get here, then
 	// we're just a thing with a type, and want to walk its substructure
@@ -244,6 +243,7 @@ static int walk_one_df_cb(struct big_allocation *maybe_the_allocation,
 	// with uniqtype, once with the bigalloc child structure).
 	if (t && BOU_IS_BIGALLOC(link->container.bigalloc_or_uniqtype))
 	{
+		__liballocs_lock();
 		for (struct big_allocation *child = BIDX(BOU_BIGALLOC(link->container.bigalloc_or_uniqtype)->first_child);
 			child;
 			child = BIDX(child->next_sib))
@@ -258,6 +258,7 @@ static int walk_one_df_cb(struct big_allocation *maybe_the_allocation,
 				break;
 			}
 		}
+		__liballocs_unlock();
 	}
 
 	struct walk_df_arg *arg = (struct walk_df_arg *) walk_df_arg_as_void;
