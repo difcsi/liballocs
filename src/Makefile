@@ -267,6 +267,8 @@ nommap-dlmalloc.o: dlmalloc.c
 # from IR definitions of the stuff we just renamed
 nommap-dlmalloc-ext.o: dlmalloc-ext.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+# part of it runs in child processes that share our memory
+meta-fetch.o: CFLAGS += -fno-stack-protector
 comma := ,
 PRIVATE_MALLOC_WRAPPED_LDFLAGS := $(foreach s, \
   dlmalloc dlcalloc dlfree dlrealloc dlmemalign dlposix_memalign dlmalloc_usable_size,\

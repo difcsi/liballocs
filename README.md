@@ -275,6 +275,11 @@ The servers in `DEBUGINFOD_URLS` are told the build IDs of your programs,
 and what they answer is parsed on your machine, so list only servers you
 trust with both. `sudo` normally drops this variable.
 
+If you set `LIBALLOCS_FETCH_META=1` when you run a program, liballocs
+starts this command by itself, in the background, for the binaries it
+found no metadata for. The metadata is there from the next run; what the
+command did is in `worker.log` in the cache.
+
 If you've got this far, you may as well run the tests.
 
     $ cd liballocs/tests

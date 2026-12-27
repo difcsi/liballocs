@@ -1137,6 +1137,7 @@ void ( __attribute__((constructor(101))) __mmap_allocator_init)(void)
 		/* Now we're ready to take traps for subsequent mmaps and sbrk. */
 		__liballocs_systrap_init();
 		__brk_allocator_notify_brk(sbrk(0), __builtin_return_address(0));
+		init_meta_fetch();
 		/* Now we can dlopen the meta-objects for the early libs, which librunt
 		 * skipped because it couldn't catch the mmaps happening during dlopen. */
 		load_meta_objects_for_early_libs();
@@ -1145,6 +1146,7 @@ void ( __attribute__((constructor(101))) __mmap_allocator_init)(void)
 		/* Now we are initialized. */
 		initialized = 1;
 		trying_to_initialize = 0;
+		start_meta_fetch();
 	}
 }
 

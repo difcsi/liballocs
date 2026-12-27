@@ -568,7 +568,8 @@ struct file_metadata *__static_file_allocator_notify_load(void *handle, const vo
 			ld_so_malloc_index_info = candidate_info;
 		} else ld_so_malloc_index_info = NULL;
 	}
-
+	/* At start-up, all go together. */
+	if (__liballocs_is_initialized) start_meta_fetch();
 
 	return &meta->m;
 }
