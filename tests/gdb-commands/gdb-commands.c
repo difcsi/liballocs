@@ -7,6 +7,7 @@
 struct node { int key; struct node *next; double w[4]; };
 union num { int i; float f; };
 int glob[10];
+unsigned long big[2];
 
 __attribute__((noinline)) void stop(void) { __asm__ volatile ("" : : : "memory"); }
 
@@ -32,7 +33,7 @@ int main(void)
 	int *a = alloca(12 * sizeof (int));
 	union num *u = malloc(sizeof (union num));
 	char *freed = malloc(64);
-	a[0] = glob[0] = u->i = n[0].key = freed[0] = 0;
+	a[0] = big[0] = glob[0] = u->i = n[0].key = freed[0] = 0;
 	free(freed);
 	stop();
 	plain();

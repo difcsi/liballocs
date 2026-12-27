@@ -15,6 +15,13 @@ import gdb
 # enum uniqtype_kind
 VOID, BASE, ENUMERATION, COMPOSITE, ADDRESS, SUBPROGRAM, SUBRANGE = range(0, 0xe, 2)
 UNBOUNDED = (1 << 31) - 1
+# liballocs names base types by encoding and width, so long and long long are one
+C_NAMES = {
+    "signed_char$$8": "char", "unsigned_char$$8": "unsigned char", "boolean$$8": "bool",
+    "int$$16": "short", "uint$$16": "unsigned short", "int$$32": "int", "uint$$32": "unsigned int",
+    "int$$64": "long", "uint$$64": "unsigned long",
+    "float$$32": "float", "float$$64": "double", "float$$128": "long double",
+}
 MALLOCS = ("__default_lib_malloc", "__global_malloc")
 
 
@@ -23,6 +30,9 @@ class Level:
     def __init__(self, begin, size, kind, desc, type=None, site=0):
         self.begin, self.size, self.kind = begin, size, kind
         self.desc, self.type, self.site = desc, type, site
+        self.allocator = None   # its name, for a leaf
+        self.either = []        # the types, if members overlap here
+        self.locals = None      # for a frame, names by (address, size)
 
     def contains(self, addr, size=1):
         return self.begin <= addr and addr + size <= self.begin + self.size
@@ -93,7 +103,8 @@ def spell(t, size=None):
         name = "function"
     else:
         s = call("__liballocs_uniqtype_name", t)
-        name = re.sub(r"\$\$\d+$", "", s.string()) if s else "(unnamed)"
+        name = s.string() if s else "(unnamed)"
+        name = C_NAMES.get(name, name)
     return name + dims
 
 
@@ -162,6 +173,7 @@ def leaf(addr):
     else:
         desc = name + (" chunk" if name == "alloca" or "malloc" in name else "")
     found = Level(base, size, "leaf", desc, t)
+    found.allocator = name
     if not found.contains(addr):
         raise gdb.GdbError("liballocs' answer (0x%x, %d bytes) doesn't contain 0x%x" % (base, size, addr))
     if name in MALLOCS:
@@ -173,6 +185,26 @@ def leaf(addr):
     elif not name.startswith("static"):
         found.site = site
     return found
+
+
+def locals_of(f):
+    """The names of frame f's variables in memory, by (address, size)."""
+    names = {}
+    try:
+        block = f.block()
+    except RuntimeError: # no debug info
+        return names
+    while block and not block.is_static and not block.is_global:
+        for sym in block:
+            if sym.is_variable or sym.is_argument:
+                try:
+                    v = sym.value(f)
+                    if v.address is not None:
+                        names.setdefault((int(v.address), v.type.sizeof), sym.name)
+                except gdb.error: # in a register, or optimised out
+                    pass
+        block = block.superblock
+    return names
 
 
 def frame_level(addr):
@@ -187,56 +219,137 @@ def frame_level(addr):
     try:
         while f:
             if f.type() != gdb.INLINE_FRAME: # those are parts of the next one
-                frames.append((f.pc(), int(f.read_register("sp")), f.name()))
+                frames.append((f, f.pc(), int(f.read_register("sp")), f.name()))
             f = f.older()
     finally:
         gdb.execute("set backtrace past-main " + ("on" if past_main else "off"))
-    for (pc, _, name), (caller_pc, caller_sp, _) in zip(frames, frames[1:]):
+    for (f, pc, _, name), (_, caller_pc, caller_sp, _) in zip(frames, frames[1:]):
         found = call("__liballocs_pc_to_frame_uniqtype", pc)
         if not found["u"]:
             continue
         l = Level(caller_sp - int(found["o"]), int(found["u"]["pos_maxoff"]), "frame",
             "frame of " + (name or "0x%x" % pc), found["u"], caller_pc)
         if l.contains(addr):
+            l.locals = locals_of(f)
             return l
     return None
 
 
+def members(t, begin, addr, size, local_names):
+    """The members of composite t, at begin, that contain [addr, addr + size).
+    A frame's type has no names: not null ones, but no entry for them at all."""
+    n = int(t["un"]["composite"]["nmemb"])
+    names = t["related"][n]["un"]["memb_names"]["n"] if local_names is None else None
+    for i in range(n):
+        m = t["related"][i]["un"]["memb"]
+        if not m["ptr"] or m["is_absolute_address"]:
+            continue
+        l = Level(begin + int(m["off"]), int(m["ptr"]["pos_maxoff"]), "member", "", m["ptr"])
+        if l.contains(addr, size):
+            if local_names is not None:
+                l.desc = "." + local_names.get((l.begin, l.size), "?")
+            else:
+                l.desc = "." + (names[i].string() if names and names[i] else "?")
+            yield l
+
+
 def inside(level, addr, size):
     """The parts of level that contain [addr, addr + size), outermost first."""
-    parts, begin, t = [], level.begin, level.type
-    while t and is_array(t):
-        t = element(t)
-        each = int(t["pos_maxoff"])
-        if not each:
+    parts, begin, t, local_names = [], level.begin, level.type, level.locals
+    while t:
+        if is_array(t):
+            t = element(t)
+            each = int(t["pos_maxoff"])
+            if not each:
+                break
+            i = (addr - begin) // each
+            found = [Level(begin + i * each, each, "element", "[%d]" % i, t)]
+            if not found[0].contains(addr, size):
+                break
+        elif int(t["un"]["info"]["kind"]) == COMPOSITE:
+            found = list(members(t, begin, addr, size, local_names))
+        else:
             break
-        i = (addr - begin) // each
-        part = Level(begin + i * each, each, "element", "[%d]" % i, t)
-        if not part.contains(addr, size):
+        if not found:
             break
-        parts.append(part)
-        begin = part.begin
+        l = found[0]
+        if len(found) > 1:
+            # a union, or locals that share a stack slot: we can't tell which
+            l = Level(l.begin, max(f.size for f in found), "member", l.desc)
+            for f in found[1:]:
+                l.desc += "/" + f.desc if f.begin == l.begin else ", or +%d in %s" % (addr - f.begin, f.desc)
+            l.either = [f.type for f in found]
+        parts.append(l)
+        begin, t, local_names = l.begin, l.type, None
     return parts
+
+
+def mapping_name(addr):
+    """What /proc/PID/maps calls the mapping at addr, or ""."""
+    inferior = gdb.selected_inferior()
+    connection = getattr(inferior, "connection", None)
+    if connection and connection.type != "native":
+        return ""
+    try:
+        with open("/proc/%d/maps" % inferior.pid) as f:
+            for line in f:
+                fields = line.split(None, 5)
+                begin, end = (int(x, 16) for x in fields[0].split("-"))
+                if begin <= addr < end:
+                    return fields[5].strip() if len(fields) > 5 else ""
+    except OSError:
+        pass
+    return ""
+
+
+def containers(addr, inner):
+    """The bigallocs that contain inner, which is at addr, innermost first."""
+    found = []
+    b = call("__lookup_deepest_bigalloc", addr)
+    bigallocs = symbol("big_allocations")
+    while b:
+        begin, end, name = int(b["begin"]), int(b["end"]), b["allocated_by"]["name"].string()
+        if name == "mmap":
+            desc = ("memory mapping 0x%x-0x%x %s" % (begin, end, mapping_name(addr))).rstrip()
+            found.append(Level(begin, end - begin, "mapping", desc))
+        elif (name, begin) != (inner.allocator, inner.begin) and not (name == "stackframe" and inner.kind == "frame"):
+            found.append(Level(begin, end - begin, "bigalloc", name))
+        parent = int(b["parent"])
+        b = bigallocs[parent].address if parent else None
+    return found
 
 
 def levels(addr, size):
     """Everything that contains [addr, addr + size), innermost first."""
     whole = frame_level(addr) or leaf(addr)
-    return inside(whole, addr, size)[::-1] + [whole]
+    around = containers(addr, whole)
+    if whole.allocator == "mmap" and around: # then it is the mapping
+        return around
+    return inside(whole, addr, size)[::-1] + [whole] + around
 
 
 # the commands
 
 def whereis(addr, size):
     for i, l in enumerate(l for l in levels(addr, size) if l.size > size):
-        print("#%d  +%d in %s" % (i, addr - l.begin, l.desc))
+        s = "" if l.kind == "mapping" else ("+0x%x in " if l.kind == "bigalloc" else "+%d in ") % (addr - l.begin)
+        s += l.desc
+        if l.kind in ("leaf", "frame"):
+            s += ", %d bytes" % l.size
+        if l.kind == "leaf":
+            s += ", " + spell(l.type, l.size)
+            if l.site:
+                s += ", allocated at " + (info_symbol(l.site) or "0x%x" % l.site)
+        elif l.type and l.kind != "frame":
+            s += "  " + spell(l.type)
+        print("#%d  %s" % (i, s))
 
 
 def whatreallyis(addr, size):
     found = levels(addr, size)
     exact = [l for l in found if (l.begin, l.size) == (addr, size)]
     l = (exact or found)[0]
-    print(spell(l.type, l.size))
+    print(" or ".join(dict.fromkeys(spell(t) for t in l.either)) or spell(l.type, l.size))
 
 
 def whyis(addr, size):
