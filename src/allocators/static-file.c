@@ -591,11 +591,13 @@ static liballocs_err_t get_info(void * obj, struct big_allocation *b,
 	return NULL;
 }
 
+COUNT_QUERIES(__static_file_allocator, get_info)
 DEFAULT_GET_TYPE
 
 struct allocator __static_file_allocator = {
 	.name = "static-file",
 	.is_cacheable = 1,
-	.get_info = get_info,
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count,
 	.get_type = get_type
 };

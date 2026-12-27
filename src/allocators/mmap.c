@@ -1594,11 +1594,13 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 	return NULL;
 }
 
+COUNT_QUERIES(__mmap_allocator, get_info)
 struct allocator __mmap_allocator = {
 	.name = "mmap",
 	.min_alignment = PAGE_SIZE, /* should be MIN_PAGE_SIZE */
 	.is_cacheable = 1,
-	.get_info = get_info
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count
 	/* FIXME: meta-protocol implementation */
 };
 

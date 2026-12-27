@@ -173,10 +173,12 @@ void __auxv_allocator_notify_init_stack_mapping_sequence(struct big_allocation *
 	our_bigalloc->suballocator = NULL;
 }
 
+COUNT_QUERIES(__auxv_allocator, get_info)
 struct allocator __auxv_allocator = {
 	.name = "auxv",
 	.is_cacheable = 1,
-	.get_info = get_info
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count
 };
 
 _Bool __auxv_get_asciiz(const char **out_start, const char **out_end, struct uniqtype **out_uniqtype)

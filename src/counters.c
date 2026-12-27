@@ -26,20 +26,8 @@ struct liballocs_err __liballocs_err_unrecognised_static_object
 struct liballocs_err __liballocs_err_object_of_unknown_storage
  = { "object of unknown storage" };
 
-/* Counters -- these are mostly liballocs-internal and therefore hidden,
- * but the ones to do with heap allocation might get ref'd from other
- * DSOs. Also we may find that we want ot inline some paths
- * into clients, in which case others may have to become more visible. */
-unsigned long __liballocs_aborted_stack __attribute__((visibility("hidden")));;
-unsigned long __liballocs_aborted_static __attribute__((visibility("hidden")));;
+/* Allocators keep their own counters. This is for queries that reached none. */
 unsigned long __liballocs_aborted_unknown_storage __attribute__((visibility("hidden")));;
-unsigned long __liballocs_hit_heap_case __attribute__((visibility("protected")));
-unsigned long __liballocs_hit_alloca_case __attribute__((visibility("hidden")));;
-unsigned long __liballocs_hit_stack_case __attribute__((visibility("hidden")));;
-unsigned long __liballocs_hit_static_case __attribute__((visibility("hidden")));;
-unsigned long __liballocs_aborted_unindexed_heap __attribute__((visibility("protected")));;
-unsigned long __liballocs_aborted_unindexed_alloca __attribute__((visibility("hidden")));;
-unsigned long __liballocs_aborted_unrecognised_allocsite __attribute__((visibility("protected")));;
 
 #define MAX_ALLOCATORS 64
 static struct allocator *allocators[MAX_ALLOCATORS];
@@ -112,23 +100,12 @@ static void print_allocator_counts(void)
 __attribute__((visibility("hidden")))
 void print_exit_summary(void)
 {
-	if (any_has_counts() || __liballocs_aborted_unknown_storage + __liballocs_hit_static_case + __liballocs_hit_stack_case
-			 + __liballocs_hit_heap_case + __liballocs_hit_alloca_case > 0)
+	if (__liballocs_aborted_unknown_storage > 0 || any_has_counts())
 	{
 		fprintf(get_stream_err(), "====================================================\n");
 		fprintf(get_stream_err(), "liballocs summary: \n");
 		fprintf(get_stream_err(), "----------------------------------------------------\n");
 		fprintf(get_stream_err(), "queries aborted for unknown storage:       % 9ld\n", __liballocs_aborted_unknown_storage);
-		fprintf(get_stream_err(), "queries handled by static case:            % 9ld\n", __liballocs_hit_static_case);
-		fprintf(get_stream_err(), "queries handled by stack case:             % 9ld\n", __liballocs_hit_stack_case);
-		fprintf(get_stream_err(), "queries handled by heap case:              % 9ld\n", __liballocs_hit_heap_case);
-		fprintf(get_stream_err(), "queries handled by alloca case:            % 9ld\n", __liballocs_hit_alloca_case);
-		fprintf(get_stream_err(), "----------------------------------------------------\n");
-		fprintf(get_stream_err(), "queries aborted for unindexed heap:        % 9ld\n", __liballocs_aborted_unindexed_heap);
-		fprintf(get_stream_err(), "queries aborted for unknown heap allocsite:% 9ld\n", __liballocs_aborted_unrecognised_allocsite);
-		fprintf(get_stream_err(), "queries aborted for unindexed alloca:      % 9ld\n", __liballocs_aborted_unindexed_alloca);
-		fprintf(get_stream_err(), "queries aborted for unknown stackframes:   % 9ld\n", __liballocs_aborted_stack);
-		fprintf(get_stream_err(), "queries aborted for unknown static obj:    % 9ld\n", __liballocs_aborted_static);
 		print_allocator_counts();
 		fprintf(get_stream_err(), "====================================================\n");
 		for (unsigned i = 0; i < __liballocs_unrecognised_heap_alloc_sites.count; ++i)

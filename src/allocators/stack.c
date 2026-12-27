@@ -21,11 +21,13 @@ static liballocs_err_t get_info(void * obj, struct big_allocation *b,
 	struct uniqtype **out_type, void **out_base, 
 	unsigned long *out_size, const void **out_site);
 	
+COUNT_QUERIES(__stack_allocator, get_info)
 struct allocator __stack_allocator = {
 	.name = "stack",
 	.min_alignment = PAGE_SIZE, /* should be MIN_PAGE_SIZE */
 	.is_cacheable = 0,
-	.get_info = get_info
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count
 };
 
 static _Bool trying_to_initialize;

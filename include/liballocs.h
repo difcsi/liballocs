@@ -52,14 +52,7 @@ struct allocator; // instead of allocmeta.h
 #include "vas.h"
 #include "liballocs_cil_inlines.h"
 
-extern unsigned long __liballocs_aborted_stack;
-extern unsigned long __liballocs_aborted_static;
 extern unsigned long __liballocs_aborted_unknown_storage;
-extern unsigned long __liballocs_hit_heap_case;
-extern unsigned long __liballocs_hit_stack_case;
-extern unsigned long __liballocs_hit_static_case;
-extern unsigned long __liballocs_aborted_unindexed_heap;
-extern unsigned long __liballocs_aborted_unrecognised_allocsite;
 
 /* This API is a mess because there are three different classes of client. 
  * 
@@ -640,7 +633,7 @@ __liballocs_get_alloc_info
 		else
 		{
 			__liballocs_report_wild_address(obj);
-			++__liballocs_aborted_unknown_storage;
+			__atomic_fetch_add(&__liballocs_aborted_unknown_storage, 1, __ATOMIC_RELAXED);
 			err = &__liballocs_err_object_of_unknown_storage;
 			goto out_nocache;
 		}

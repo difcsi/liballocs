@@ -263,7 +263,6 @@ struct lookup_result {
 static
 struct lookup_result do_lookup(void *obj, struct big_allocation *maybe_bigalloc)
 {
-	++__liballocs_hit_static_case;
 	/* Search backwards in the bitmap for the first bit set
 	 * -- bounded by the biggest static object (can we do better?).
 	 * Then count backwards for bits set, down to a shortcut vector
@@ -351,7 +350,6 @@ struct lookup_result do_lookup(void *obj, struct big_allocation *maybe_bigalloc)
 		return (struct lookup_result) { segment_bigalloc, found };
 	}
 fail:
-	++__liballocs_aborted_static;
 	return (struct lookup_result) { NULL, NULL };
 
 }
@@ -388,6 +386,7 @@ liballocs_err_t __static_symbol_allocator_get_info(void *obj, struct big_allocat
 	return get_info(obj, maybe_bigalloc, out_type, out_base, out_size, out_site);
 }
 
+COUNT_QUERIES(__static_symbol_allocator, get_info)
 DEFAULT_GET_TYPE
 
 /* QUESTION: are we naming a memory location or an allocation?
@@ -427,7 +426,8 @@ static const char *get_name(void *obj, char *namebuf, size_t buflen)
 struct allocator __static_symbol_allocator = {
 	.name = "static-symbol",
 	.is_cacheable = 1,
-	.get_info = __static_symbol_allocator_get_info,
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count,
 	.get_type = get_type,
 	.get_name = get_name
 };

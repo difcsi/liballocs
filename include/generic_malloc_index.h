@@ -726,7 +726,6 @@ liballocs_err_t __generic_malloc_get_info(struct allocator *a, sizefn_t *sizefn,
 	struct uniqtype **out_type, void **out_base,
 	unsigned long *out_size, const void **out_site)
 {
-	++__liballocs_hit_heap_case;
 	/* For heap allocations, we look up the allocation site.
 	 * (This also yields an offset within a toplevel object.)
 	 * Then we translate the allocation site to a uniqtypes rec location.
@@ -760,7 +759,6 @@ liballocs_err_t __generic_malloc_get_info(struct allocator *a, sizefn_t *sizefn,
 			 * for promoted chunks, we might know the size and base because we
 			 * can promote to bigalloc knowing just the original base pointer, from
 			 * which malloc_usable_size() can do the rest. */
-			++__liballocs_aborted_unindexed_heap;
 			return &__liballocs_err_unindexed_heap_object;
 		}
 		assert(base);
@@ -804,7 +802,6 @@ liballocs_err_t extract_and_output_alloc_site_and_type(
 {
 	if (!p_ins)
 	{
-		++__liballocs_aborted_unindexed_heap;
 		return &__liballocs_err_unindexed_heap_object;
 	}
 
@@ -871,12 +868,6 @@ liballocs_err_t extract_and_output_alloc_site_and_type(
 	// if we didn't get an alloc uniqtype, we abort
 	if (!alloc_uniqtype) 
 	{
-		//if (__builtin_expect(k == HEAP, 1))
-		//{
-			++__liballocs_aborted_unrecognised_allocsite;
-		//}
-		//else ++__liballocs_aborted_stack;
-			
 		/* We used to do this in clear_alloc_site_metadata in libcrunch... 
 		 * In cases where heap classification failed, we null out the allocsite 
 		 * to avoid repeated searching. We only do this for non-debug

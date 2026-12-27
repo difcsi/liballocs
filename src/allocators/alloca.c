@@ -51,7 +51,6 @@ liballocs_err_t __alloca_get_info(void *obj, struct big_allocation *b,
 	struct uniqtype **out_type, void **out_base,
 	unsigned long *out_size, const void **out_site)
 {
-	++__liballocs_hit_alloca_case;
 	struct insert *heap_info = NULL;
 	void *base;
 	size_t caller_usable_size;
@@ -65,7 +64,6 @@ liballocs_err_t __alloca_get_info(void *obj, struct big_allocation *b,
 		obj, &base, &alloc_usable_chunksize, NULL, usable_size)))
 	{
 		/* For an unindexed chunk, we don't know the base, so we don't know anything. */
-		++__liballocs_aborted_unindexed_alloca;
 		return &__liballocs_err_unindexed_alloca_object;
 	}
 	assert(base);
@@ -80,10 +78,12 @@ liballocs_err_t __alloca_get_info(void *obj, struct big_allocation *b,
 	return NULL;
 }
 
+COUNT_QUERIES(__alloca_allocator, __alloca_get_info)
 struct allocator __alloca_allocator = {
 	.name = "alloca",
 	.is_cacheable = 1,   // HMM: am I sure that we're cacheable?
-	.get_info = __alloca_get_info,
+	.get_info = __alloca_get_info_counted,
+	.get_count = __alloca_get_info_get_count,
 	.arena_reshaped = __generic_malloc_arena_reshaped
 };
 static void ensure_arena_covers_addr(struct big_allocation *arena, void *addr);
