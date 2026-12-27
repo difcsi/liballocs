@@ -695,7 +695,10 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
      output_string chan theString; flush chan;
      collectedOutput := !collectedOutput ^ theString
 
+  val currentFunc : fundec ref = ref dummyFunDec
+
   method vfunc (f: fundec) : fundec visitAction = 
+    currentFunc := f;
     Cil.prepareCFG(f);
     Cil.computeCFGInfo f false; 
     sizeEnv := untilFixedPoint (fun x -> propagateSizeEnv f.sallstmts x fl.globals) []; 
@@ -762,12 +765,22 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
          )
       | _ -> DoChildren
 
-  method keepUnmerged (i: instr) allocType mightBeArrayOfThis (l: location) : instr list =
-    let mark = Asm([Attr("volatile", [])],
-        ["/* alloc " ^ (identFromString allocType) ^ (if mightBeArrayOfThis then " 1" else " 0") ^ " */"],
-        [], [], [], l)
+  (* Stops calls of different types from being merged, and records in .debugallocs which type
+   * the last call before the asm allocates. The operand keeps the asm after its call. *)
+  method markAlloc (i: instr) allocType mightBeArrayOfThis (l: location) : instr list =
+    let name = allocType ^ (if mightBeArrayOfThis then " 1" else " 0") in
+    let asm template inputs = Asm([Attr("volatile", [])], [template], [], inputs, [], l) in
+    let comment = asm ("/* alloc " ^ (identFromString name) ^ " */") [] in
+    let mark p = asm ("661: .pushsection .debugallocs,\"\",@progbits\n.quad 661b\n.asciz \""
+        ^ (Str.global_replace (Str.regexp "[{}]") "%\\0" name) ^ "\"\n.popsection")
+        [(None, "g", Lval p)]
     in
-    if Sys.getenv_opt "CC_IS_CLANG" <> None then [mark; i; mark] else [i; mark]
+    (if Sys.getenv_opt "CC_IS_CLANG" <> None then [comment] else []) @ (match i with
+        Call(Some((Var v, NoOffset) as p), _, _, _, _) when not v.vglob -> [i; mark p]
+      | Call(Some lv, f, args, l, el) ->
+          let p = (Var(makeTempVar !currentFunc (typeOfLval lv)), NoOffset) in
+          [Call(Some p, f, args, l, el); mark p; Set(lv, Lval p, l, el)]
+      | _ -> [i; comment])
 
   method vinst (i: instr) : instr list visitAction = 
     ( debug_print 2 ("considering instruction " ^ (
@@ -830,7 +843,7 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
               in
               instrsToLabel := (i, [Attr("allocstmt", [AStr(allocString)])]) :: !instrsToLabel;
               self#printAllocFn fileAndLine maybeFunvar allocString isComplete;
-              ChangeTo (self#keepUnmerged i allocString isComplete l)
+              ChangeTo (self#markAlloc i allocString isComplete l)
               end
             end (* ) *)
           end

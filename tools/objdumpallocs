@@ -134,6 +134,25 @@ escaped_meta_instr_regexp="$( echo "$meta_instr_regexp" | sed 's/\\/\\\\/g' )"
 #
 #echo rm -f "$oldstyle_tmpfile" "$gawk_tmpfile"
 
+# dumpallocs has the compiler record the type of each allocation call after it.
+# If the binary has these marks, output the types as the calls' tokens.
+read_marks () { # each is an address and a string
+    ${OBJCOPY:-objcopy} --dump-section .debugallocs=/dev/stdout "$inputfile" /dev/null 2>/dev/null | \
+    od -An -v -tu1 -w1 | gawk '
+        n < 8 { addr = sprintf("%02x", $1) addr; ++n; next }
+        $1 != 0 { type = type sprintf("%c", $1); next }
+        { print "\t0x" addr "\t" type; addr = type = ""; n = 0 }
+    '
+}
+add_marks () { # a mark is for the last call before it, and a call has only one
+    { cat; read_marks; } | LANG=C sort -s -t$'\t' -k2,2 | gawk -F'\t' -vOFS='\t' '
+        $1 != "" { if (call != "") print call; call = $0; next }
+        call != "" { type = $3; $0 = call; NF = 8; $8 = type; print; call = "" }
+        END { if (call != "") print call }
+    '
+}
+
 get_objdump | "$(dirname "$0")"/objdumpmeta.awk \
    -vdebug=0 -vmeta_instr_regexp_cmdline="$escaped_meta_instr_regexp" | \
+   add_marks | \
    LANG=C sort -s -t$'\t' -k5 -k6 | format_output
