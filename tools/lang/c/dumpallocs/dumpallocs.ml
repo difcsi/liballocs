@@ -48,6 +48,14 @@ open Cilallocs
 module E = Errormsg
 module H = Hashtbl
 
+let usePointerType = ref false
+
+(* These two are filled only if we use pointer types: the variables that are ever
+   given a value with a sizeof in it, and the types that the pointers made of calls'
+   temporaries point to. *)
+let sizeofVars : (int, unit) H.t = H.create 17
+let tempTargetTypes : (int, typ) H.t = H.create 17
+
 let rec sizeExprHasNoSizeof (e: exp) =
   match e with 
  | SizeOf(t) -> false
@@ -58,11 +66,11 @@ let rec sizeExprHasNoSizeof (e: exp) =
  | BinOp(b, e1, e2, t) -> (sizeExprHasNoSizeof e1) && (sizeExprHasNoSizeof e2)
  | CastE(_, t, ex) -> sizeExprHasNoSizeof ex
  | AddrOf((Var(v),o)) -> true
- | AddrOf((Mem(ex),o)) -> sizeExprHasNoSizeof ex
+ | AddrOf((Mem(ex),o)) -> not (isStaticallyNullPtr ex) (* offsetof *) && sizeExprHasNoSizeof ex
  | StartOf((Var(v),o)) -> true
  | StartOf((Mem(ex),o)) -> sizeExprHasNoSizeof ex
  | Const(c) -> true
- | Lval((Var(v),o)) -> true
+ | Lval((Var(v),o)) -> not (H.mem sizeofVars v.vid)
  | AlignOf(t) -> true
  | AlignOfE(t) -> true
  | _ -> true
@@ -339,6 +347,73 @@ let rec getSizeExpr (ex: exp) (env : (int * sz) list) (gs : Cil.global list) : s
    res
    )
 
+(* Arrays of characters count too. *)
+let rec isCharacterType t = match t with
+   TNamed(ti, _) -> mem ti.tname ["wchar_t"; "char16_t"; "char32_t"] || isCharacterType ti.ttype
+ | TArray(elemT, _, _) -> isCharacterType elemT
+ | TInt((IChar | ISChar | IUChar), _) -> true
+ | _ -> false
+
+let typePointedTo t : typ option = match unrollType t with
+   TPtr(targetT, _) when not (isCharacterType targetT) -> begin
+     match unrollType targetT with
+         TVoid(_) | TFun(_, _, _, _) -> None
+       | TComp(ci, _) when not ci.cdefined -> None
+       | _ -> Some(targetT)
+   end
+ | _ -> None
+
+let isSmallerThan t (size: exp) = match getInteger (constFold true size) with
+   Some(n) -> (try compare_cilint n (cilint_of_int (bitsSizeOf t / 8)) < 0 with SizeOfError(_) -> false)
+ | None -> false
+
+(* CIL puts a call's result in a temporary if it is converted before it is stored.
+   Only these temporaries have a description that is not pure. *)
+let sizeFromPointer (i: instr) (sizeArgs: exp list) : sz = match i with
+   Call(Some(lv), _, _, _, _) when !usePointerType && for_all sizeExprHasNoSizeof sizeArgs -> begin
+     let maybeT = match lv with
+         (Var(v), NoOffset) when not v.vdescrpure -> H.find_opt tempTargetTypes v.vid
+       | _ -> typePointedTo (typeOfLval lv)
+     in
+     match (maybeT, sizeArgs) with
+         (None, _) -> Undet
+       | (Some(t), [size]) when isSmallerThan t size -> Undet
+       | (Some(t), _) -> Existing(typeSig t, isCompleteType t)
+   end
+ | _ -> Undet
+
+class pointerTypesVisitor = object(self)
+  inherit nopCilVisitor
+  method private noteValue (v: varinfo) e =
+    if not (sizeExprHasNoSizeof e) then H.replace sizeofVars v.vid ()
+  (* The innermost conversion that says something wins. *)
+  method private noteAssigned e maybeT = match e with
+      CastE(_, t, ex) -> self#noteAssigned ex (match typePointedTo t with None -> maybeT | someT -> someT)
+    | Lval(Var(v), NoOffset) when not v.vdescrpure -> Option.iter (H.replace tempTargetTypes v.vid) maybeT
+    | _ -> ()
+  method vinst (i: instr) : instr list visitAction = 
+    (match i with
+        Set(lv, e, _, _) ->
+          (match lv with (Var(v), _) -> self#noteValue v e | _ -> ());
+          self#noteAssigned e (typePointedTo (typeOfLval lv))
+      | Call(_, _, args, _, _) -> iter (fun arg -> self#noteAssigned arg (typePointedTo (typeOf arg))) args
+      | _ -> ());
+    SkipChildren
+  method vinit (v: varinfo) (_: offset) (init: init) : init visitAction = 
+    (match init with SingleInit(e) -> self#noteValue v e | _ -> ());
+    DoChildren
+  method vstmt (s: stmt) : stmt visitAction = 
+    (match s.skind with
+        Return(Some(e), _, _) -> self#noteAssigned e (typePointedTo (typeOf e))
+      | _ -> ());
+    DoChildren
+end
+
+let rec findPointerTypes (f: Cil.file) =
+  let before = H.length sizeofVars in
+  visitCilFileSameGlobals (new pointerTypesVisitor) f;
+  if H.length sizeofVars > before then findPointerTypes f
+
 (* FIXME: split this into a "toplevel" that does the HasNoSizeof check,
    and a recursive part which recurses *without* recursively doing the
    HasNoSizeof check. *)
@@ -409,10 +484,13 @@ let matchUserAllocArgs i arglist signature env maybeFunNameToPrint (calledFuncti
        in
        let szEx = 
           (debug_print 2 ("Looking at arg expression number " ^ (string_of_int s) ^ "\n"); flush Stdlib.stderr); 
-          let sizeArg = nth arglist s in
-          getSizeExpr (if isCalloc
-             then constFoldBinOp false Mult (nth arglist (s - 1)) sizeArg !typeOfSizeOf
-             else sizeArg) env gs
+          let sizeArg = if isCalloc
+             then constFoldBinOp false Mult (nth arglist (s - 1)) (nth arglist s) !typeOfSizeOf
+             else nth arglist s
+          in
+          match getSizeExpr sizeArg env gs with
+              Undet when maybeFunNameToPrint <> None -> sizeFromPointer i [sizeArg]
+            | sz -> sz
        in 
        match szEx with
          Existing(szType, _) -> (debug_print 2 ("Inferred that we are allocating some number of " ^ (Pretty.sprint 80 (Pretty.dprintf  "\t%a\t" d_typsig szType)) ^ "\n"); flush Stdlib.stderr );
@@ -808,7 +886,10 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
                  Sizeof T lets us terminate
                  Sizeof V also lets us terminate
                  Mul where an arg is a Sizeof lets us terminate *)
-              let res = getAllocExpr i maybeFunvar args envBefore functionT fl.globals in
+              let res = match getAllocExpr i maybeFunvar args envBefore functionT fl.globals with
+                  Some(Undet) when maybeFunvar = None -> Some(sizeFromPointer i args) (* which is the size? *)
+                | other -> other
+              in
               match res with
               | None -> SkipChildren (*this means it's not an allocation function *)
               | Some sz -> begin
@@ -867,9 +948,13 @@ let feature : Feature.t =
   { fd_name = "dumpallocs";
     fd_enabled = false;
     fd_description = "print information about allocation sites";
-    fd_extraopt = [];
+    fd_extraopt = [
+      ("--dumpallocs-pointer-type", Arg.Set usePointerType,
+       " An allocation whose size has no sizeof gets the type of the pointer it is assigned to")
+    ];
     fd_doit = 
     (function (f: file) -> 
+      if !usePointerType then findPointerTypes f;
       let daVisitor = new dumpAllocsVisitor f in
       (* Cfg.computeFileCFG f;
       computeAEs f; *)

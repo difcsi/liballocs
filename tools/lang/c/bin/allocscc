@@ -101,8 +101,10 @@ class AllocsCC(AllocsCompilerWrapper):
             #"--native",
             "--load=%s" % (self.getLibAllocsBaseDir() + "/tools/lang/c/cilallocs/cilallocs.cmxs"),
             "--load=%s" % (self.getLibAllocsBaseDir() + "/tools/lang/c/dumpallocs/dumpallocs.cmxs"),
-            "--dodumpallocs",
-            "--keepunused",
+            "--dodumpallocs"] + \
+            (["--dumpallocs-pointer-type"]
+                if os.environ.get("DUMPALLOCS_POINTER_TYPE", "0") not in ["", "0"] else []) + \
+            ["--keepunused",
             "--load=%s" % (self.getLibAllocsBaseDir() + "/tools/lang/c/monalloca/monalloca.cmxs")] + \
             (["--domonalloca"]
                 if len(sourceFiles) > 0 and allSourceFilesAreC else []) + \
