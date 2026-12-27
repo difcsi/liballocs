@@ -90,7 +90,7 @@ int main(int argc, char **argv)
 		if (!i_a->found_type) continue;
 		if (emitted) cout << ",";
 		
-		cout << "\n\t/* allocsite info for " << i_a->objname << "+"
+		cout << "\n\t/* allocsite info for " << escape_for_comment(i_a->objname) << "+"
 			<< std::hex << "0x" << i_a->file_addr << std::dec << " */";
 		cout << "\n\t{ 0x" << std::hex << i_a->file_addr << std::dec << "UL, "
 			<< "&" << mangle_typename(codeful_name(i_a->found_type));
