@@ -667,6 +667,9 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
   val collectedOutput : string ref = ref ""
   method getCollectedOutput = !collectedOutput
   
+  (* the sums allocated on each line, numbered, as we name them after the line *)
+  val sums : ((string * typsig list) * int) list ref = ref []
+
   (* at construction time, open the output file *)
   initializer 
     let allocFileName = fl.fileName ^ ".allocs" in
@@ -841,7 +844,12 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
                     when flexibleArrayElement ts1 fl.globals = Some(ts2) ->
                     ((symnameFromSig ts1), false)
                 | Synthetic(tss) ->
-                    let idl = dwarfIdlExprFromSynthetic tss (identFromString ("dumpallocs_synthetic_" ^ (trim fileAndLine)))
+                    let n = try assoc (fileAndLine, tss) !sums with Not_found ->
+                      let n = length (filter (fun ((line, _), _) -> line = fileAndLine) !sums) in
+                      sums := ((fileAndLine, tss), n) :: !sums; n
+                    in
+                    let idl = dwarfIdlExprFromSynthetic tss (identFromString ("dumpallocs_synthetic_" ^ (trim fileAndLine)
+                        ^ (if n = 0 then "" else "_" ^ (string_of_int n))))
                     in (idl, false)
                 | Undet | TooComplex -> (* it is an allocation function, but... *)
                     ("__uniqtype____uninterpreted_byte", true)
