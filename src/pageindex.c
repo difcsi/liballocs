@@ -735,14 +735,17 @@ void __pageindex_init(void)
 	}
 }
 
+/* No slot below this one is free. */
+static struct big_allocation *lowest_maybe_free = &big_allocations[1];
 static struct big_allocation *find_free_bigalloc(void)
 {
-	for (struct big_allocation *p = &big_allocations[1]; p < &big_allocations[NBIGALLOCS]; ++p)
+	for (struct big_allocation *p = lowest_maybe_free; p < &big_allocations[NBIGALLOCS]; ++p)
 	{
 		SANITY_CHECK_BIGALLOC(p);
 		
 		if (!BIGALLOC_IN_USE(p))
 		{
+			lowest_maybe_free = p;
 			return p;
 		}
 	}
@@ -777,6 +780,7 @@ static void check_page_size(void)
 static void clear_bigalloc_nomemset(struct big_allocation *b)
 {
 	b->begin = b->end = NULL;
+	if (b < lowest_maybe_free) lowest_maybe_free = b;
 }
 static void clear_bigalloc(struct big_allocation *b)
 {
