@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <limits.h>
 #include "liballocs.h"
 #include "liballocs_private.h"
 
@@ -75,7 +76,8 @@ static int call_back_on_children(struct alloc_tree_pos *pos, struct walk_child *
 	{
 		struct alloc_tree_link link = {
 			.container = { pos->base, pos->bigalloc_or_uniqtype },
-			.containee_coord = IDXB(batch[i].b)
+			.containee_coord = IDXB(batch[i].b),
+			.containee_end = batch[i].end
 		};
 		ret = cb(batch[i].b, batch[i].begin, NULL /* FIXME: type */, NULL /* FIXME: allocsite */,
 			&link, arg);
@@ -203,7 +205,17 @@ int __liballocs_walk_allocations(
 	if (ret != 0) return ret; \
 } while (0)
 	struct uniqtype *u = BOU_UNIQTYPE(scope->bigalloc_or_uniqtype);
-	if (UNIQTYPE_HAS_SUBOBJECTS(u))
+	if (UNIQTYPE_IS_ARRAY_TYPE(u) && UNIQTYPE_ARRAY_LENGTH(u) == UNIQTYPE_ARRAY_LENGTH_UNBOUNDED)
+	{
+		/* Only the range can tell us where to stop. */
+		struct uniqtype *elem_t = UNIQTYPE_ARRAY_ELEMENT_TYPE(u);
+		if (!maybe_range_end || !elem_t || !elem_t->pos_maxoff
+			|| !UNIQTYPE_HAS_KNOWN_LENGTH(elem_t)) return 0;
+		unsigned long nelems = ((uintptr_t) maybe_range_end - (uintptr_t) scope->base)
+			/ elem_t->pos_maxoff;
+		for (unsigned long i = 0; i < nelems; ++i) suballoc_thing(i, elem_t, i * elem_t->pos_maxoff);
+	}
+	else if (UNIQTYPE_HAS_SUBOBJECTS(u))
 	{
 		UNIQTYPE_FOR_EACH_SUBOBJECT(u, suballoc_thing);
 	}
@@ -223,6 +235,7 @@ struct walk_df_arg
 	walk_alloc_cb_t *cb;
 	void *arg;
 	struct alloc_tree_path path_to_container;
+	void *end; /* of the innermost allocation, as opposed to subobject, that we're in */
 };
 static int walk_one_df_cb(struct big_allocation *maybe_the_allocation,
 	void *obj, struct uniqtype *t, const void *allocsite,
@@ -270,7 +283,8 @@ static int walk_one_df_cb(struct big_allocation *maybe_the_allocation,
 	struct alloc_tree_path *path_to_container = &arg->path_to_container;
 	struct alloc_tree_path path_to_here = {
 		.to_here = { .container = { link->container.base, link->container.bigalloc_or_uniqtype },
-		             .containee_coord = link->containee_coord },
+		             .containee_coord = link->containee_coord,
+		             .containee_end = link->containee_end },
 		.encl = path_to_container,
 		.encl_depth = 1 + path_to_container->encl_depth
 	};
@@ -283,6 +297,9 @@ static int walk_one_df_cb(struct big_allocation *maybe_the_allocation,
 	 * We can exit early if not.
 	 */
 	if (!maybe_the_allocation && !t) return 0;
+	/* A big chunk that nothing has been allocated from is just a thing with a type. */
+	if (t && maybe_the_allocation && !maybe_the_allocation->suballocator
+		&& !maybe_the_allocation->first_child) maybe_the_allocation = NULL;
 	// It is, so set it as our new pos, under which we then walk.
 	// We build the path to it, and pass that in our opaque arg.
 	struct alloc_tree_pos new_pos = (struct alloc_tree_pos) {
@@ -292,10 +309,11 @@ static int walk_one_df_cb(struct big_allocation *maybe_the_allocation,
 	struct walk_df_arg new_arg = {
 		.cb = arg->cb,
 		.arg = arg->arg,
-		.path_to_container = path_to_here
+		.path_to_container = path_to_here,
+		.end = link->containee_end ?: arg->end
 	};
 	return __liballocs_walk_allocations(&new_pos, walk_one_df_cb,
-		&new_arg, NULL, NULL);
+		&new_arg, NULL, maybe_the_allocation ? NULL : new_arg.end);
 }
 /* NOTE this is non-recursive. We only call this one at top level. */
 int __liballocs_walk_allocations_df(

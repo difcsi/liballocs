@@ -8,6 +8,7 @@
 
 #include <stdbool.h>
 #include <pthread.h>
+#include <sched.h>
 #include <dlfcn.h>
 #include "liballocs_config.h"
 #include "liballocs.h"
@@ -801,6 +802,90 @@ liballocs_err_t __generic_malloc_get_info(struct allocator *a, sizefn_t *sizefn,
 	// no error
 	return NULL;
 }
+
+#ifndef NO_BIGALLOCS
+static inline
+int __generic_malloc_walk_allocations(struct allocator *a, sizefn_t *sizefn,
+	struct alloc_tree_pos *pos, walk_alloc_cb_t *cb, void *arg, void *begin, void *end)
+{
+	struct big_allocation *b = BOU_BIGALLOC_NOCHECK_(pos->bigalloc_or_uniqtype);
+	struct
+	{
+		void *chunk;
+		void *end;
+		struct big_allocation *b;
+		unsigned long bit_idx;
+		struct insert ins;
+	} batch[WALK_BATCH];
+	unsigned n;
+	do
+	{
+		n = 0;
+		__liballocs_lock();
+		struct arena_bitmap_info *info = (__liballocs_pos_is_live(pos) && b->suballocator == a)
+			? b->suballocator_private : NULL;
+		if (!info || !info->bitmap) { __liballocs_unlock(); return 0; }
+#ifndef NO_PTHREADS
+		/* Others lock the info first, so don't wait for it. */
+		if (0 != pthread_mutex_trylock(&info->mutex))
+		{
+			__liballocs_unlock();
+			sched_yield();
+			n = WALK_BATCH;
+			continue;
+		}
+#endif
+		/* An arena that was split may share its bitmap with its other half. */
+		if ((uintptr_t) begin < (uintptr_t) b->begin) begin = b->begin;
+		if ((uintptr_t) end > (uintptr_t) b->end) end = b->end;
+		unsigned long bit_idx = DIVIDE_ROUNDING_UP(
+			(uintptr_t) begin - (uintptr_t) info->bitmap_base_addr, MALLOC_ALIGN);
+		while (n < WALK_BATCH && bit_idx < info->nwords * BITMAP_WORD_NBITS
+			&& (unsigned long) -1 != (bit_idx = bitmap_find_first_set1_geq_l(
+				info->bitmap, info->bitmap + info->nwords, bit_idx, NULL)))
+		{
+			void *chunk = (char*) info->bitmap_base_addr + bit_idx * MALLOC_ALIGN;
+			if ((uintptr_t) chunk >= (uintptr_t) end) break;
+			struct big_allocation *c = BIDX(b->first_child);
+			while (c && !(c->begin == chunk && c->allocated_by == a)) c = BIDX(c->next_sib);
+			batch[n].chunk = chunk;
+			batch[n].end = c ? c->end : NULL;
+			batch[n].b = c;
+			batch[n++].bit_idx = bit_idx++;
+		}
+		/* sizefn may take the malloc's own lock, whose holder may be waiting for
+		 * ours. These chunks can't be freed while we have the info locked. */
+		__liballocs_lock_depth_inc();
+		__liballocs_unlock();
+		for (unsigned i = 0; i < n; ++i)
+		{
+			size_t size = caller_usable_size_for_chunk(batch[i].chunk, sizefn);
+			if (!batch[i].end) batch[i].end = (char*) batch[i].chunk + size;
+			batch[i].ins = *insert_for_chunk_and_caller_usable_size(batch[i].chunk, size);
+		}
+#ifndef NO_PTHREADS
+		pthread_mutex_unlock(&info->mutex);
+#endif
+		__liballocs_lock_depth_dec();
+		for (unsigned i = 0; i < n; ++i)
+		{
+			struct uniqtype *t = NULL;
+			void *site = NULL;
+			/* This may write to the insert, so it gets our copy. */
+			__liballocs_extract_and_output_alloc_site_and_type(&batch[i].ins, &t, &site);
+			struct alloc_tree_link link = {
+				.container = { pos->base, pos->bigalloc_or_uniqtype },
+				.containee_coord = 1 + batch[i].bit_idx,
+				.containee_end = batch[i].end
+			};
+			int ret = cb(batch[i].b, batch[i].chunk, t, site, &link, arg);
+			if (ret) return ret;
+		}
+		if (n) begin = (char*) batch[n-1].chunk + 1;
+	} while (n == WALK_BATCH);
+	return 0;
+}
+#endif
 
 static inline
 liballocs_err_t __generic_malloc_set_type(struct allocator *a,

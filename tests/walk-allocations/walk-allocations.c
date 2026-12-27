@@ -26,6 +26,36 @@ static int order_cb(struct big_allocation *maybe_the_allocation,
 	return 0;
 }
 
+struct want
+{
+	void *addr;
+	_Bool big;
+	unsigned n;
+	struct uniqtype *t;
+	size_t nbytes;
+	unsigned nelems;
+};
+static int find_cb(struct big_allocation *maybe_the_allocation,
+	void *obj, struct uniqtype *t, const void *allocsite,
+	struct alloc_tree_link *link, void *arg)
+{
+	_Bool in_bigalloc = !BOU_IS_UNIQTYPE(link->container.bigalloc_or_uniqtype);
+	for (struct want *w = arg; w->addr; ++w)
+	{
+		if (!in_bigalloc)
+		{
+			if ((char*) obj >= (char*) w->addr && (char*) obj < (char*) w->addr + w->nbytes) ++w->nelems;
+		}
+		else if (obj == w->addr && w->big == (maybe_the_allocation
+				&& maybe_the_allocation->allocated_by == &__default_lib_malloc_allocator))
+		{
+			++w->n;
+			w->t = t;
+		}
+	}
+	return 0;
+}
+
 int main(void)
 {
 	struct big_allocation *sec = __lookup_bigalloc_from_root(in_data,
@@ -53,6 +83,32 @@ int main(void)
 	s = (struct order_state) { .wanted = sec };
 	assert(0 == __liballocs_walk_allocations(&stale, order_cb, &s, NULL, NULL));
 	assert(s.n == 0);
+
+	/* everything, depth first */
+	int *small[3];
+	for (int i = 0; i < 3; ++i) small[i] = malloc(12 * sizeof (int));
+	int *big = malloc(50000 * sizeof (int));
+	int *volatile freed = malloc(12 * sizeof (int));
+	free(freed);
+	struct want w[] = {
+		{ small[0], .nbytes = 12 * sizeof (int) },
+		{ small[1], .nbytes = 12 * sizeof (int) },
+		{ small[2], .nbytes = 12 * sizeof (int) },
+		{ big, .big = 1, .nbytes = 50000 * sizeof (int) },
+		{ freed },
+		{ NULL }
+	};
+	assert(0 == __liballocs_walk_allocations_df(&top, find_cb, w));
+	for (int i = 0; i < 3; ++i)
+	{
+		assert(w[i].n == 1);
+		assert(w[i].t);
+		assert(w[i].nelems == 12);
+	}
+	assert(w[3].n == 1);
+	assert(w[3].t);
+	assert(w[3].nelems == 50000);
+	assert(w[4].n == 0);
 
 	return 0;
 }

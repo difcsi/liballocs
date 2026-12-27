@@ -198,6 +198,7 @@ struct alloc_tree_link
 {
 	struct alloc_tree_pos container;
 	unsigned containee_coord; // where within the container?
+	void *containee_end;      // null if unknown
 };
 struct alloc_tree_path
 {

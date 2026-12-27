@@ -84,7 +84,8 @@ struct allocator __alloca_allocator = {
 	.name = "alloca",
 	.is_cacheable = 1,   // HMM: am I sure that we're cacheable?
 	.get_info = __alloca_get_info,
-	.arena_reshaped = __generic_malloc_arena_reshaped
+	.arena_reshaped = __generic_malloc_arena_reshaped,
+	.walk_allocations = __liballocs_walk_child_bigallocs /* the index is only safe in its own thread */
 };
 static void ensure_arena_covers_addr(struct big_allocation *arena, void *addr);
 

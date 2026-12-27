@@ -453,6 +453,12 @@ static struct liballocs_err *get_info( \
 	return index_namefrag ## _get_info(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), sizefn, obj, maybe_the_allocation, \
 		out_type, out_base, out_size, out_site); \
 } \
+static int walk_allocations(struct alloc_tree_pos *pos, walk_alloc_cb_t *cb, void *arg, \
+	void *begin, void *end) \
+{ \
+	return index_namefrag ## _walk_allocations(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), sizefn, \
+		pos, cb, arg, begin, end); \
+} \
  \
 ALLOC_EVENT_ATTRIBUTES \
 struct allocator ALLOC_ALLOCATOR_NAME(allocator_namefrag) = { \
@@ -463,6 +469,7 @@ struct allocator ALLOC_ALLOCATOR_NAME(allocator_namefrag) = { \
 	.set_type = set_type, \
 	.free = (void (*)(struct allocated_chunk *)) free, \
 	.arena_reshaped = index_namefrag ## _arena_reshaped, \
+	.walk_allocations = walk_allocations, \
 };
 
 #ifdef LIFETIME_POLICIES
