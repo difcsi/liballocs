@@ -21,9 +21,20 @@ DWZ_REFUSAL = b"debug info refers to a shared dwz file, which is not supported: 
 MARKER_LIFETIME = 7 * 24 * 60 * 60
 NO_CONNECTION = re.compile("Could(n't| not) (connect to server|resolve (host|proxy).*)|Timeout was reached")
 
-# In readelf's output: an executable segment, a constructor or destructor, an IFUNC, or a symbol of anybody else's
-NOT_JUST_DATA = re.compile(r"^.*(?: 0x[0-9a-f]+ [R ][W ]E 0x|\((?:PRE)?(?:INIT|FINI)(?:_ARRAY)?\)| IFUNC | R_\w+_IRELATIV"
-    r"| UND (?!__uniqtype_|__liballocs_make_array_precise_with_memory_bounds\b)\S).*$", re.M)
+# In readelf's output: what metadata has no use for, because it is just data
+NOT_JUST_DATA = re.compile(r"""^.*(?:
+    \ 0x[0-9a-f]+\ [R\ ][W\ ]E\ 0x  # an executable segment or stack
+    | \((?:PRE)?(?:INIT|FINI)(?:_ARRAY)?\) | \ IFUNC\ | \ R_\w+_IRELATIV
+    | \(NEEDED\)(?!.*\[libc\.(?:so(?:\.\d+)?|musl-\w+\.so\.1)\]$)
+    | \((?:AUDIT|DEPAUDIT|AUXILIARY|FILTER)\) | \(FLAGS(?:_1)?\).*\ (?:INITFIRST|INTERPOSE)\b
+    | \ UND\ (?!__uniqtype_|__liballocs_make_array_precise_with_memory_bounds\b)\S
+    ).*$""", re.M | re.X)
+FOREIGN_DEFINITION = re.compile(r"""^\ *\d+:\ [0-9a-f]+\ +\S+\ +\S+\ +(?!LOCAL\ )\S+\ +\S+\ +(?!UND\ )\S+
+    \ (?!(?:__uniqtype_\S*|(?:metavec|bitmap)_0x[0-9a-f]+|allocsites|extrastr|extrasyms|frame_vaddrs|syscall_rels)$)\S.*$""", re.M | re.X)
+# harmless if nothing is looked for in it, and a glibc process has libc.so.6 already
+LIBRARY_PATH = re.compile(r"^.*\((?:RPATH|RUNPATH)\).*$", re.M)
+OTHER_LIBRARY = re.compile(r"\(NEEDED\)(?!.*\[libc\.so\.6\]$)", re.M)
+STACK_HEADER = re.compile(r"^ +GNU_STACK ", re.M)
 
 dead_servers = None
 
@@ -319,8 +330,13 @@ def is_disk_full(work, log):
 
 def more_than_data(path):
     out = run_tool("readelf", "-W", "-l", "-d", "-r", "--dyn-syms", path)
-    found = NOT_JUST_DATA.search(out.stdout)
-    return found.group() if found else "readelf failed" if out.returncode != 0 else None
+    found = NOT_JUST_DATA.search(out.stdout) or FOREIGN_DEFINITION.search(out.stdout) \
+        or OTHER_LIBRARY.search(out.stdout) and LIBRARY_PATH.search(out.stdout)
+    if found:
+        return found.group()
+    if out.returncode != 0:
+        return "readelf failed"
+    return None if STACK_HEADER.search(out.stdout) else "no GNU_STACK header, so an executable stack"
 
 def generate(binary, work, log_name):
     debug_info = find_debug_info(binary) or download(binary, work)
