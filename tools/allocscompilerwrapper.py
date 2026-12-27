@@ -329,8 +329,8 @@ class AllocsCompilerWrapper(CompilerWrapper):
                     # __terminal_hook_malloc_usable_size) but the global 'malloc_usable_size'
                     # remains the original one, i.e. no __real_ alias and no __wrap_ top-level
                     # alias (cf. malloc which has a caller wrapper, __wrap_malloc).
-                    # The __wrap___real_malloc_usable_size wrapper only gets called as sizefn!
-                    # It never gets called by common-or-garden callers, owing to lack of --wrap.
+                    # The __wrap___real_malloc_usable_size wrapper never gets called by
+                    # common-or-garden callers, owing to lack of --wrap.
                     stubsfile.write('#define __real_malloc_usable_size __wrap___real_malloc_usable_size\n')
                     stubsLinkArgs += ["-Wl,--defsym,__real_malloc_usable_size=malloc_usable_size"]
                 else:
@@ -447,11 +447,8 @@ class AllocsCompilerWrapper(CompilerWrapper):
                     stubsfile.flush()
                 if "malloc" in definedMatches:
                     stubsfile.write('#include "generic_malloc_index.h"\n')
-                    # See above: our hook path for malloc_usable_size never becomes the
-                    # global definition of 'malloc_usable_size', unlike the other malloc/free
-                    # functions. But we call through our own hook path, to be good citizens
-                    # e.g. if there are other hooks linked in after ours (hmm).
-                    stubsfile.write('\nALLOC_EVENT_INDEXING_DEFS(__global_malloc, hook_malloc_usable_size)\n')
+                    # The index needs the real size, which includes the insert.
+                    stubsfile.write('\nALLOC_EVENT_INDEXING_DEFS(__global_malloc, __terminal_hook_malloc_usable_size)\n')
                     stubsfile.flush()
                     (dynamicListFd, dynamicListFilename) = tempfile.mkstemp()
                     os.unlink(dynamicListFilename)
