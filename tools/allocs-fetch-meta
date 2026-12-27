@@ -202,12 +202,27 @@ def find_debug_info(binary):
             return candidate
     return None
 
+# In the background, for the session that process leads: niceness counts only within a session's autogroup.
+def lower_autogroup(pid):
+    for _ in range(5):
+        try:
+            with open("/proc/%d/autogroup" % pid, "w") as f:
+                f.write("19")
+            return
+        except BlockingIOError:
+            # the kernel takes ten such requests a second, from everybody together
+            time.sleep(0.1)
+        except OSError:
+            return
+
 def run_guarded(command, env, stdout, stderr, grace=0):
     r, w = os.pipe()
     try:
         process = subprocess.Popen(["sh", "-c", GUARD, "sh"] + command, env=env, stdin=r, stdout=stdout,
             stderr=stderr, start_new_session=True)
         try:
+            if time_limit:
+                lower_autogroup(process.pid)
             return process.wait(None if deadline is None else deadline + grace - time.monotonic())
         finally:
             with contextlib.suppress(ProcessLookupError):
@@ -575,6 +590,8 @@ def main():
         if args.retry or args.install:
             parser.error("--background doesn't go with --retry or --install")
         time_limit = background_time_limit()
+        if os.getsid(0) == os.getpid():
+            lower_autogroup(os.getpid())
         sys.stdout = sys.stderr = open(os.devnull, "w")
 
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
