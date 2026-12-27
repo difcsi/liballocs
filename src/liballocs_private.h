@@ -104,6 +104,7 @@ extern uintptr_t executable_data_segment_start_addr;
  * loaded by the dynamic linker. So this may or may not alias
  * executable_mapping_bigalloc. */
 extern struct big_allocation *brk_mapping_bigalloc;
+void __brk_allocator_make_bigalloc(struct big_allocation *mapping_b, void *begin) __attribute__((visibility("hidden")));
 
 struct dl_phdr_info; /* for include contexts that lack this */
 long mmap_replacement(struct generic_syscall *s, post_handler *post);
