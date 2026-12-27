@@ -82,9 +82,21 @@ let dwarfIdlExprFromSynthetic tss ident : string =
        which are *packed*. The packed thing is the hardest but can be bodged for now. *)
     "structure_type " ^ ident ^ " { " ^ (List.fold_left ( fun s t -> s ^ "member : " ^ (dwarfidlFromSig t) ^ "; " ) "" tss) ^ "};"
 
-let maybeDecayArrayTypesig maybeTs = match maybeTs with
-    Existing(ts, isComplete) -> Existing(decayArrayInTypesig ts, isComplete)
-  | _ -> Undet
+let padded maybeTs = match maybeTs with
+    Existing(ts, _) -> Existing(ts, false)
+  | Synthetic(tss) -> Synthetic(tss @ [TSArray(typeSig charType, None, [])])
+  | _ -> maybeTs
+
+let flexibleArrayElement ts (gs : Cil.global list) = match ts with
+    TSComp(true, cname, _) ->
+        (match (try findStructTypeByName gs cname with Not_found -> voidType) with
+            TComp(ci, _) when ci.cfields <> [] ->
+                (match typeSig (hd (rev ci.cfields)).ftype with
+                    TSArray(tsElem, None, _) -> Some(tsElem)
+                  | TSArray(tsElem, Some(bound), _) when compare_cilint bound zero_cilint = 0 -> Some(tsElem)
+                  | _ -> None)
+          | _ -> None)
+  | _ -> None
 
 let rec getSizeExpr (ex: exp) (env : (int * sz) list) (gs : Cil.global list) : sz = 
   debug_print 2 ("Hello from getSizeExpr(" ^ (Pretty.sprint 80 (Pretty.dprintf "%a" d_exp ex)) ^ ") ... ");  flush Stdlib.stderr;
@@ -182,28 +194,34 @@ let rec getSizeExpr (ex: exp) (env : (int * sz) list) (gs : Cil.global list) : s
          let sz2 = getSizeExpr e2 env gs in
          match (sz1, sz2) with
              (Undet, Undet) -> Undet
+           | (TooComplex, _) -> TooComplex
+           | (_, TooComplex) -> TooComplex
+           | (Undet, Existing(ts, _)) when flexibleArrayElement ts gs <> None -> Undet
+           | (Existing(ts, _), Undet) when flexibleArrayElement ts gs <> None -> Undet
+           | (Undet, Synthetic(_)) -> padded sz2
+           | (Synthetic(_), Undet) -> padded sz1
            | (Undet, _) -> sz2
            | (_, Undet) -> sz1
            | (_, _)     ->  
-                    (* Multiplying two sizeofnesses together is weird. Just 
-                       go with the first one. *)
-                    sz1
+                    (* One of them is a count, but which? *)
+                    Undet
          end
    |  BinOp(PlusA, e1, e2, t) -> begin
          let sz1 = getSizeExpr e1 env gs in
          let sz2 = getSizeExpr e2 env gs in
          match (sz1, sz2) with
              (Undet, Undet) -> Undet
-           | (Undet, _) -> sz2 (* a bit weird, pre-padding but okay *) 
-           | (_, Undet) -> sz1 (* character padding *)
            | (TooComplex, _) -> TooComplex
            | (_, TooComplex) -> TooComplex
+           | (Undet, Existing(ts, _)) when flexibleArrayElement ts gs <> None -> padded sz2
+           | (Undet, _) -> Undet (* pre-padding *)
+           | (_, Undet) -> padded sz1 (* character padding *)
            | (Existing(s1, isComplete1), Existing(s2, isComplete2)) ->
                  (* If we're adding Xs to Xs, OR array of Xs to some more sizeof X, the whole
                     expr has sizeofness X *)
                  let decayedS1 = decayArrayInTypesig s1 in 
                  let decayedS2 = decayArrayInTypesig s2 in 
-                 if decayedS1 = decayedS2 then Existing(decayedS1, isComplete1)
+                 if decayedS1 = decayedS2 then Existing(decayedS1, isComplete1 && isComplete2)
                  else 
                     (* GAH. Arrays! we often do 
                            
@@ -211,35 +229,23 @@ let rec getSizeExpr (ex: exp) (env : (int * sz) list) (gs : Cil.global list) : s
                            
                        in which case our last element is a variable-length thing.
                      *)
-                    Synthetic([s1; TSArray(s2, None, [])])
+                    let sum = Synthetic([s1; TSArray(s2, None, [])]) in
+                    if isComplete2 then sum else padded sum
            | (Synthetic(l1), Existing(_, _))
                when List.length l1 >= complexity_threshold -> TooComplex
            | (Synthetic(l1), Existing(s2, _)) -> Synthetic(l1 @ [s2])
            | (Existing(_, _), Synthetic(l2))
                when List.length l2 >= complexity_threshold -> TooComplex
            | (Existing(s1, _), Synthetic(l2)) -> Synthetic(s1 :: l2)
-            (* HACK: if we have a loop that keeps adding up a size
-             * calculated by some complex expression, we want to make sure
-             * we get a fixed point in the sizeofness. *)
-           | (Synthetic(l1), Synthetic(l2)) when l1 = l2 -> Synthetic(l1)
            | (Synthetic(l1), Synthetic(l2))
                when List.length l1 + List.length l2 > complexity_threshold ->
                    TooComplex
            | (Synthetic(l1), Synthetic(l2)) -> Synthetic(l1 @ l2)
         end
-   |  BinOp(Div, e1, e2, t) -> begin
-         (* We can "divide away" sizeofness e.g. by dividing sizeof (array_of_X) / (sizeof (X)) *)
-         let maybeDecayedS1 = (maybeDecayArrayTypesig (getSizeExpr e1 env gs))
-         in 
-         let maybeDecayedS2 = (maybeDecayArrayTypesig (getSizeExpr e2 env gs))
-         in
-         match (maybeDecayedS1, maybeDecayedS2) with 
-             (Existing(decayed1, isc1), Existing(decayed2, isc2)) -> if decayed1 = decayed2 then Undet (* divided away *)
-              else (* dimensionally incompatible division -- what to do? *) Existing(decayed1, isc1)
-            | (Existing(s, isc1), Undet) -> Existing(s, isc1)
-            | _ -> Undet (* this includes the Synthetic cases*)
-         
-      end
+   |  BinOp(Div, e1, e2, t) ->
+         (* We "divide away" sizeofness, e.g. by dividing sizeof (array_of_X) / (sizeof (X)):
+            it's a count. *)
+         Undet
    |  BinOp(MinusA, e1, e2, t) -> begin
          (* Subtracting one sizeof from another is like doing offsetof,
           * IFF the sizeofness of the second expr matches a trailing field (singular, for now)
@@ -798,9 +804,12 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
               | Some sz -> begin
                 let allocString, isComplete = match sz with
                   Existing(ts, isComplete) when isSinglyIndirectGenericPointerTypesig ts ->
-                    ("__uniqtype____EXISTS1___PTR__1", true)
+                    ("__uniqtype____EXISTS1___PTR__1", isComplete)
                 | Existing(ts, isComplete) ->
                     ((symnameFromSig ts), isComplete)
+                | Synthetic([ts1; TSArray(ts2, None, _)])
+                    when flexibleArrayElement ts1 fl.globals = Some(ts2) ->
+                    ((symnameFromSig ts1), false)
                 | Synthetic(tss) ->
                     let idl = dwarfIdlExprFromSynthetic tss (identFromString ("dumpallocs_synthetic_" ^ (trim fileAndLine)))
                     in (idl, false)
