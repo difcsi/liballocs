@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import argparse, contextlib, errno, fcntl, glob, os, re, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
+import argparse, contextlib, errno, fcntl, glob, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
 
 TOOLS = os.path.dirname(os.path.realpath(__file__))
 KINDS = "roottypes dwarftypes frametypes extrasyms metavector syscalls"
@@ -14,10 +14,27 @@ UNREACHABLE = "could not reach server: "
 DAMAGED = "damaged file"
 URLS_UNSET = "DEBUGINFOD_URLS is not set"
 CLIENT_MISSING = "debuginfod-find not found, install the debuginfod package"
+SKIPPED = "skipped: "
+DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
 NEEDS_DWZ_FILE = "needs a shared dwz file, not supported yet"
 DWZ_REFUSAL = b"debug info refers to a shared dwz file, which is not supported: "
 MARKER_LIFETIME = 7 * 24 * 60 * 60
 NO_CONNECTION = re.compile("Could(n't| not) (connect to server|resolve (host|proxy).*)|Timeout was reached")
+
+# In readelf's output: what metadata has no use for, because it is just data
+NOT_JUST_DATA = re.compile(r"""^.*(?:
+    \ 0x[0-9a-f]+\ [R\ ][W\ ]E\ 0x  # an executable segment or stack
+    | \((?:PRE)?(?:INIT|FINI)(?:_ARRAY)?\) | \ IFUNC\ | \ R_\w+_IRELATIV
+    | \(NEEDED\)(?!.*\[libc\.(?:so(?:\.\d+)?|musl-\w+\.so\.1)\]$)
+    | \((?:AUDIT|DEPAUDIT|AUXILIARY|FILTER)\) | \(FLAGS(?:_1)?\).*\ (?:INITFIRST|INTERPOSE)\b
+    | \ UND\ (?!__uniqtype_|__liballocs_make_array_precise_with_memory_bounds\b)\S
+    ).*$""", re.M | re.X)
+FOREIGN_DEFINITION = re.compile(r"""^\ *\d+:\ [0-9a-f]+\ +\S+\ +\S+\ +(?!LOCAL\ )\S+\ +\S+\ +(?!UND\ )\S+
+    \ (?!(?:__uniqtype_\S*|(?:metavec|bitmap)_0x[0-9a-f]+|allocsites|extrastr|extrasyms|frame_vaddrs|syscall_rels)$)\S.*$""", re.M | re.X)
+# harmless if nothing is looked for in it, and a glibc process has libc.so.6 already
+LIBRARY_PATH = re.compile(r"^.*\((?:RPATH|RUNPATH)\).*$", re.M)
+OTHER_LIBRARY = re.compile(r"\(NEEDED\)(?!.*\[libc\.so\.6\]$)", re.M)
+STACK_HEADER = re.compile(r"^ +GNU_STACK ", re.M)
 
 dead_servers = None
 
@@ -46,6 +63,7 @@ def by_build_id(base, build_id, suffix="-meta.so"):
 
 class Binary:
     def __init__(self, path):
+        self.path = path
         self.realpath = os.path.realpath(path)
         s = os.stat(self.realpath)
         self.file_id = (s.st_dev, s.st_ino)
@@ -82,6 +100,28 @@ def cache_dir():
             sys.exit("allocs-fetch-meta: no place for the cache: neither XDG_CACHE_HOME nor HOME is an absolute path")
     return base + "/liballocs/meta-" + version
 
+# the rule in is_controlled_by_others(), and after mkdir, which may have found somebody else's: not even root's
+def refuse_controlled_by_others(cache, made=False):
+    own, directory, problem = (cache, os.path.dirname(cache)), cache, None
+    while not problem:
+        try:
+            s = os.stat(directory)
+            if directory in own:
+                forbidden = stat.S_IWGRP | stat.S_IWOTH
+            else:
+                forbidden = 0 if s.st_mode & stat.S_ISVTX else stat.S_IWOTH
+            if s.st_uid != os.geteuid() and (s.st_uid != 0 or made and directory in own):
+                problem = directory + " belongs to another user"
+            elif s.st_mode & forbidden:
+                problem = "others can write to %s (chmod -R go-w)" % directory
+            elif directory not in own:
+                return
+        except FileNotFoundError:
+            if os.path.islink(directory):
+                problem = directory + " is a dangling link"
+        directory = os.path.dirname(directory)
+    sys.exit("allocs-fetch-meta: not using the cache %s: %s" % (cache, problem))
+
 def is_dynamic(path):
     try:
         return ".dynamic" in Binary(path).sections
@@ -115,10 +155,13 @@ def remove_leftovers(cache):
                 shutil.rmtree(cache + "/tmp/" + name, ignore_errors=True)
 
 # the rule in find_and_open_meta_libfile()
-def is_usable(meta, binary):
+def is_usable(meta, binary, in_cache):
     try:
         with open(meta, "rb") as f:
-            return os.fstat(f.fileno()).st_mtime_ns // 10**9 >= binary.mtime_ns() // 10**9
+            s = os.fstat(f.fileno())
+        if in_cache and (s.st_uid != os.geteuid() or s.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+            return False
+        return s.st_mtime_ns // 10**9 >= binary.mtime_ns() // 10**9
     except OSError:
         return False
 
@@ -258,15 +301,67 @@ def make_metadata(binary, debug_info, work, log):
             env["LIBALLOCS_DEBUG_PATH"] = root + "/debug"
         status = run_guarded(["make", "-f", TOOLS + "/Makefile.meta", "META_BASE=" + base, "METADATA_KINDS=" + kinds,
             stem + "-meta.so"], env, log, subprocess.STDOUT)
-        if status == 0:
-            return work + "/meta" + name + "-meta.so"
+        made = work + "/meta" + name + "-meta.so"
+        if status == 0 and os.path.exists(made):
+            return made
         for failed in glob.glob(stem + "-*.c.err"):
             subprocess.run(["gzip", "-dc", failed[:-len("err")] + "log.gz"], env=ENV, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=log)
-        log.write(b"make: exit status %d\n" % status)
+        log.write(b"make: exit status %d, no metadata\n" % status)
         return None
     finally:
         os.close(fd)
+
+def missing_tool():
+    variable = "META_CC" if os.environ.get("META_CC") else "CC"
+    try:
+        compiler = shlex.split(os.environ.get(variable) or "cc")
+    except ValueError:
+        raise Failure(SKIPPED + variable + " can't be parsed")
+    for tool in "make", next((word for word in compiler if "=" not in word), "cc"):
+        if not shutil.which(tool):
+            return tool
+    return None
+
+def is_disk_full(work, log):
+    if any(os.strerror(e).encode() in log for e in DISK_FULL):
+        return True
+    try:
+        with tempfile.TemporaryFile(dir=work, buffering=0) as f:
+            return f.write(bytes(1 << 20)) < 1 << 20
+    except OSError as e:
+        return e.errno in DISK_FULL
+
+def more_than_data(path):
+    out = run_tool("readelf", "-W", "-l", "-d", "-r", "--dyn-syms", path)
+    found = NOT_JUST_DATA.search(out.stdout) or FOREIGN_DEFINITION.search(out.stdout) \
+        or OTHER_LIBRARY.search(out.stdout) and LIBRARY_PATH.search(out.stdout)
+    if found:
+        return found.group()
+    if out.returncode != 0:
+        return "readelf failed"
+    return None if STACK_HEADER.search(out.stdout) else "no GNU_STACK header, so an executable stack"
+
+def generate(binary, work, log_name):
+    debug_info = find_debug_info(binary) or download(binary, work)
+    if sys.stderr and sys.stderr.isatty():
+        print("%s: making metadata, this can take minutes" % binary.path, file=sys.stderr, flush=True)
+    with open(log_name, "w+b", buffering=0) as log:
+        made = make_metadata(binary, debug_info, work, log)
+        if made and not is_unchanged(binary):
+            log.write(b"the binary was replaced meanwhile\n")
+            made = None
+        problem = made and more_than_data(made)
+        if problem:
+            log.write(os.fsencode("the metadata has more than data in it: %s\n" % problem))
+            made = None
+        if made:
+            return made
+        log.seek(0)
+        messages = log.read()
+    if is_disk_full(work, messages):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    raise Failure(NEEDS_DWZ_FILE if DWZ_REFUSAL in messages else GENERATOR_FAILED + log_name)
 
 def sync(path):
     fd = os.open(path, os.O_RDONLY)
@@ -300,18 +395,32 @@ def is_unchanged(binary):
     except OSError:
         return False
 
+def is_short_lived(reason):
+    return reason in (URLS_UNSET, CLIENT_MISSING) or reason.startswith(SKIPPED)
+
+def make_directory(path, for_all=False):
+    umask = os.umask(0o022)
+    try:
+        if not for_all:
+            os.umask(umask)
+        os.makedirs(path, exist_ok=True)
+    finally:
+        os.umask(umask)
+    if not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+
 def recent_failure(marker, background):
     try:
         with open(marker, encoding="utf-8", errors="surrogateescape") as f:
             failed_at, reason = os.fstat(f.fileno()).st_mtime, f.read().strip()
     except OSError:
         return None
-    if not 0 <= time.time() - failed_at < MARKER_LIFETIME or (reason in (URLS_UNSET, CLIENT_MISSING) and not background):
+    if not 0 <= time.time() - failed_at < MARKER_LIFETIME or (is_short_lived(reason) and not background):
         return None
     return time.strftime("%Y-%m-%d", time.localtime(failed_at))
 
 def is_worth_marking(reason, background):
-    if reason in (URLS_UNSET, CLIENT_MISSING):
+    if is_short_lived(reason):
         return background
     return not reason.startswith(UNREACHABLE)
 
@@ -332,38 +441,39 @@ def fetch(binary, cache, install, retry, background=False):
         return "skipped: no build ID"
     meta_base = os.environ.get("META_BASE", "/usr/lib/meta")
     target = by_build_id(meta_base if install else cache, binary.build_id)
-    candidates = [by_build_id(meta_base, binary.build_id), meta_base + binary.realpath + "-meta.so", target]
-    if any(is_usable(c, binary) for c in candidates):
+    candidates = [(by_build_id(meta_base, binary.build_id), False), (meta_base + binary.realpath + "-meta.so", False),
+        (target, not install)]
+    if any(is_usable(c, binary, in_cache) for c, in_cache in candidates):
         return ALREADY_THERE
     with lock(cache, binary.build_id) as held:
         if not held:
             return "skipped: another process is making it"
-        if any(is_usable(c, binary) for c in candidates):
+        if any(is_usable(c, binary, in_cache) for c, in_cache in candidates):
             return ALREADY_THERE
         log_name, marker = (by_build_id(cache, binary.build_id, suffix) for suffix in ("-meta.log", "-meta.failed"))
         failed_on = None if retry else recent_failure(marker, background)
         if failed_on:
             return "skipped: failed on %s, use --retry" % failed_on
-        for directory in os.path.dirname(log_name), os.path.dirname(target):
-            os.makedirs(directory, exist_ok=True)
-            if not os.access(directory, os.W_OK):
-                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), directory)
+        make_directory(os.path.dirname(log_name))
+        make_directory(os.path.dirname(target), for_all=install)
         if retry:
             remove_marker(marker)
         work = tempfile.mkdtemp(prefix=binary.build_id + ".", dir=cache + "/tmp")
         try:
-            debug_info = find_debug_info(binary) or download(binary, work)
-            with open(log_name, "w+b", buffering=0) as log:
-                made = make_metadata(binary, debug_info, work, log)
-                if made and not is_unchanged(binary):
-                    log.write(b"the binary was replaced meanwhile\n")
-                    made = None
-                if not made:
-                    log.seek(0)
-                    raise Failure(NEEDS_DWZ_FILE if DWZ_REFUSAL in log.read() else GENERATOR_FAILED + log_name)
+            tool = missing_tool()
+            if tool:
+                raise Failure(SKIPPED + tool + " not found")
+            try:
+                made = generate(binary, work, log_name)
+            except OSError as e:
+                if e.errno not in DISK_FULL:
+                    raise
+                raise Failure(SKIPPED + "no space left in " + cache)
             # the runtime declines metadata older than the binary, which may be dated in the future
             mtime = max(binary.mtime_ns(), os.stat(made).st_mtime_ns)
             os.utime(made, ns=(mtime, mtime))
+            if install:
+                os.chmod(made, 0o755 if os.stat(made).st_mode & stat.S_IXUSR else 0o644)
             publish(made, target)
             remove_marker(marker)
             return MADE
@@ -371,7 +481,7 @@ def fetch(binary, cache, install, retry, background=False):
             reason = str(e)
             if is_worth_marking(reason, background) and is_unchanged(binary):
                 write_marker(marker, reason, work)
-            return reason if reason.startswith(GENERATOR_FAILED) else "no debug info (%s)" % reason
+            return reason if reason.startswith((GENERATOR_FAILED, SKIPPED)) else "no debug info (%s)" % reason
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -381,6 +491,8 @@ def stop(signum, frame):
     sys.exit(128 + signum)
 
 def main():
+    # the runtime loads what we make, so others must not be able to write to it
+    os.umask(os.umask(0o077) | 0o022)
     parser = argparse.ArgumentParser(allow_abbrev=False,
         description="Make liballocs metadata for programs and the libraries they load, and keep it where the runtime finds it.",
         epilog="Debug info that is not on this machine is downloaded with debuginfod-find from the servers in $DEBUGINFOD_URLS. "
@@ -401,8 +513,10 @@ def main():
     sys.stdout.reconfigure(errors="surrogateescape")
 
     cache = cache_dir()
+    refuse_controlled_by_others(cache)
     for d in "tmp", "locks":
         os.makedirs(cache + "/" + d, exist_ok=True)
+    refuse_controlled_by_others(cache, made=True)
     remove_leftovers(cache)
 
     failed = False
