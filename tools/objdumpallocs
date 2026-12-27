@@ -97,7 +97,7 @@ esac
 # for each address read: the address, then the inlined calls it is in, innermost first, as callee@file:line.
 # Addresses in a relocatable file are ambiguous.
 inlining_chains () {
-    file -b "$inputfile" | grep -q relocatable || in_debug_root addr2line -a -f -i -e "$inputfile" | awk -vOFS='\t' '
+    file -b "$inputfile" | grep -q relocatable || addr2line -a -f -i -e "${debug_file:-$inputfile}" | awk -vOFS='\t' '
         /^0x[0-9a-f]+$/ { if (chain != "") print address, chain; address = $0; chain = ""; n = 0; next }
         ++n % 2 { callee = caller; caller = $0; next }
         n > 2 { sub(/ \(discriminator [0-9]+\)$/, ""); chain = chain (chain != "" ? ";" : "") callee "@" $0 }
