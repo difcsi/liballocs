@@ -313,7 +313,11 @@ def make_metadata(binary, debug_info, work, log):
         os.close(fd)
 
 def missing_tool():
-    compiler = shlex.split(os.environ.get("META_CC") or os.environ.get("CC") or "cc")
+    variable = "META_CC" if os.environ.get("META_CC") else "CC"
+    try:
+        compiler = shlex.split(os.environ.get(variable) or "cc")
+    except ValueError:
+        raise Failure(SKIPPED + variable + " can't be parsed")
     for tool in "make", next((word for word in compiler if "=" not in word), "cc"):
         if not shutil.which(tool):
             return tool
