@@ -262,9 +262,11 @@ in `DEBUGINFOD_URLS` (for this you need `debuginfod-find`). It needs
 or two. The metadata goes in `~/.cache/liballocs`, or in
 `$XDG_CACHE_HOME/liballocs` if that is set, and the run-time finds it
 there. To undo everything, delete that directory; it also has what older
-versions made. With `--install` the metadata goes in `$META_BASE` (by
-default `/usr/lib/meta`) instead, and with `--retry` the command also
-tries binaries it would skip because they failed in the last week.
+versions made. The downloads are in `debuginfod-find`'s own cache (by
+default `~/.cache/debuginfod_client`), so delete that too if nothing else
+uses it. With `--install` the metadata goes in `$META_BASE` (by default
+`/usr/lib/meta`) instead, and with `--retry` the command also tries
+binaries it would skip because they failed in the last week.
 Debugging information usually doesn't say what type a heap allocation
 has, so for that you still need the source code, or to build with
 `allocscc`.
