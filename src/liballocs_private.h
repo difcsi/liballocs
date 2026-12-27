@@ -198,6 +198,7 @@ extern unsigned long __liballocs_aborted_unindexed_alloca;
 extern unsigned long __liballocs_aborted_unrecognised_allocsite;
 
 void print_exit_summary(void) __attribute__((visibility("hidden")));
+void __liballocs_forget_allocators(const void *begin, const void *end) __attribute__((visibility("hidden")));
 
 /* We're allowed to malloc, thanks to __private_malloc(), but we 
  * we shouldn't call strdup because libc will do the malloc. */

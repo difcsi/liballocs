@@ -41,10 +41,78 @@ unsigned long __liballocs_aborted_unindexed_heap __attribute__((visibility("prot
 unsigned long __liballocs_aborted_unindexed_alloca __attribute__((visibility("hidden")));;
 unsigned long __liballocs_aborted_unrecognised_allocsite __attribute__((visibility("protected")));;
 
+#define MAX_ALLOCATORS 64
+static struct allocator *allocators[MAX_ALLOCATORS];
+
+void __liballocs_register_allocator(struct allocator *a)
+{
+	for (unsigned i = 0; i < MAX_ALLOCATORS; ++i)
+	{
+		struct allocator *expected = NULL;
+		if (__atomic_compare_exchange_n(&allocators[i], &expected, a, 0,
+			__ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
+	}
+	debug_printf(0, "too many allocators: %s won't be in the summary\n", a->name);
+}
+
+void __liballocs_forget_allocators(const void *begin, const void *end)
+{
+	for (unsigned i = 0; i < MAX_ALLOCATORS; ++i)
+	{
+		struct allocator *a = __atomic_load_n(&allocators[i], __ATOMIC_RELAXED);
+		if ((char*) a >= (char*) begin && (char*) a < (char*) end)
+		{
+			__atomic_store_n(&allocators[i], NULL, __ATOMIC_RELAXED);
+		}
+	}
+}
+
+static _Bool has_counts(struct allocator *a)
+{
+	if (!a || !a->get_count) return 0;
+	for (unsigned c = 0; c < ALLOC_NCOUNTERS; ++c)
+	{
+		unsigned long count = a->get_count(c);
+		if (count != 0 && count != (unsigned long) -1) return 1;
+	}
+	return 0;
+}
+
+static _Bool any_has_counts(void)
+{
+	for (unsigned i = 0; i < MAX_ALLOCATORS; ++i)
+	{
+		if (has_counts(__atomic_load_n(&allocators[i], __ATOMIC_ACQUIRE))) return 1;
+	}
+	return 0;
+}
+
+static void print_count(const char *what, const char *name, unsigned long count)
+{
+	int len = fprintf(get_stream_err(), "%s%s:", what, name);
+	int width = (len < 42) ? 52 - len : 10;
+	if (count == (unsigned long) -1) fprintf(get_stream_err(), " %*s\n", width - 1, "(not counted)");
+	else fprintf(get_stream_err(), " %*lu\n", width - 1, count);
+}
+
+static void print_allocator_counts(void)
+{
+	for (unsigned i = 0; i < MAX_ALLOCATORS; ++i)
+	{
+		struct allocator *a = __atomic_load_n(&allocators[i], __ATOMIC_ACQUIRE);
+		if (!has_counts(a)) continue;
+		unsigned long aborted = a->get_count(ALLOC_QUERIES_ABORTED);
+		print_count("queries handled by ", a->name, a->get_count(ALLOC_QUERIES_RECEIVED));
+		print_count("queries aborted by ", a->name, aborted);
+		if (aborted) print_count("    of which for unknown allocsite", "",
+			a->get_count(ALLOC_QUERIES_ABORTED_ALLOCSITE));
+	}
+}
+
 __attribute__((visibility("hidden")))
 void print_exit_summary(void)
 {
-	if (__liballocs_aborted_unknown_storage + __liballocs_hit_static_case + __liballocs_hit_stack_case
+	if (any_has_counts() || __liballocs_aborted_unknown_storage + __liballocs_hit_static_case + __liballocs_hit_stack_case
 			 + __liballocs_hit_heap_case + __liballocs_hit_alloca_case > 0)
 	{
 		fprintf(get_stream_err(), "====================================================\n");
@@ -61,6 +129,7 @@ void print_exit_summary(void)
 		fprintf(get_stream_err(), "queries aborted for unindexed alloca:      % 9ld\n", __liballocs_aborted_unindexed_alloca);
 		fprintf(get_stream_err(), "queries aborted for unknown stackframes:   % 9ld\n", __liballocs_aborted_stack);
 		fprintf(get_stream_err(), "queries aborted for unknown static obj:    % 9ld\n", __liballocs_aborted_static);
+		print_allocator_counts();
 		fprintf(get_stream_err(), "====================================================\n");
 		for (unsigned i = 0; i < __liballocs_unrecognised_heap_alloc_sites.count; ++i)
 		{

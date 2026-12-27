@@ -530,6 +530,7 @@ static void do_munmap(void *addr, size_t requested_length, void *caller)
 	 * unmapping the whole page. Sigh. */
 	size_t effective_length = ROUND_UP(requested_length, PAGE_SIZE);
 	size_t remaining_length = effective_length;
+	__liballocs_forget_allocators(addr, (char*) addr + effective_length);
 	while (cur < (char*) addr + effective_length)
 	{
 		/* We're always working at level 0 */

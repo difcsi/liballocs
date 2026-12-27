@@ -352,6 +352,14 @@ fun(int                ,walk_allocations, arg(struct alloc_tree_pos *,cont), arg
 #define __allocmeta_fun_ptr(rett, name, ...) \
 	rett (*name)( __VA_ARGS__ );
 
+typedef enum
+{
+	ALLOC_QUERIES_RECEIVED,
+	ALLOC_QUERIES_ABORTED,
+	ALLOC_QUERIES_ABORTED_ALLOCSITE, /* those of the aborted that found no type for the site */
+	ALLOC_NCOUNTERS
+} alloc_counter_t;
+
 struct allocator
 {
 	const char *name;
@@ -365,6 +373,8 @@ struct allocator
 	 * old upper part, still sharing its suballocator_private. Optional; the
 	 * pageindex lock is not held. */
 	void (*arena_reshaped)(struct big_allocation *arena, struct big_allocation *split_off);
+	/* How many queries so far? (unsigned long) -1 if not counted. Optional. */
+	unsigned long (*get_count)(alloc_counter_t which);
 };
 
 /* Declare the top-level functions. FIXME: many of these are not defined
@@ -454,6 +464,48 @@ extern struct allocator __generic_small_allocator; /* usual suballoc impl */
 extern struct allocator __generic_uniform_allocator; /* usual suballoc impl */
 // extern struct allocator __libc_malloc_allocator; // good idea? probably not
 // extern struct allocator __global_obstack_allocator;
+
+void __liballocs_register_allocator(struct allocator *a);
+
+/* Define NO_COUNT_RECEIVED to save the cost of counting every query. */
+#ifndef NO_COUNT_RECEIVED
+/* Threads may lose each other's increments, but it needs no lock prefix. */
+#define __alloc_count_received(count) \
+	__atomic_store_n(&(count), __atomic_load_n(&(count), __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED)
+#define __alloc_received_is_counted 1
+#else
+#define __alloc_count_received(count) ((void) 0)
+#define __alloc_received_is_counted 0
+#endif
+
+/* For use by allocators: wrap get_info_fn as get_info_fn_counted, define
+ * get_info_fn_get_count, and get the allocator listed in the exit summary. */
+#define COUNT_QUERIES(a, get_info_fn) \
+extern struct allocator a; \
+static unsigned long get_info_fn ## _counts[ALLOC_NCOUNTERS]; \
+static liballocs_err_t get_info_fn ## _counted(void *obj, struct big_allocation *maybe_alloc, \
+	struct uniqtype **out_type, void **out_base, \
+	unsigned long *out_size, const void **out_site) \
+{ \
+	__alloc_count_received(get_info_fn ## _counts[ALLOC_QUERIES_RECEIVED]); \
+	liballocs_err_t err = get_info_fn(obj, maybe_alloc, out_type, out_base, out_size, out_site); \
+	if (__builtin_expect(err != NULL, 0)) \
+	{ \
+		__atomic_fetch_add(&get_info_fn ## _counts[ALLOC_QUERIES_ABORTED], 1, __ATOMIC_RELAXED); \
+		if (err == &__liballocs_err_unrecognised_alloc_site) __atomic_fetch_add( \
+			&get_info_fn ## _counts[ALLOC_QUERIES_ABORTED_ALLOCSITE], 1, __ATOMIC_RELAXED); \
+	} \
+	return err; \
+} \
+static unsigned long get_info_fn ## _get_count(alloc_counter_t which) \
+{ \
+	if (which == ALLOC_QUERIES_RECEIVED && !__alloc_received_is_counted) return (unsigned long) -1; \
+	return __atomic_load_n(&get_info_fn ## _counts[which], __ATOMIC_RELAXED); \
+} \
+static void __attribute__((constructor)) get_info_fn ## _register(void) \
+{ \
+	__liballocs_register_allocator(&a); \
+}
 
 // FIXME: we should probably have per-allocator headers for the stuff below
 
