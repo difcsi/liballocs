@@ -12,6 +12,9 @@ CURRENT_ALLOC_VARS_QUALIFIERS void *__current_allocfn CURRENT_ALLOC_VARS_QUALIFI
 CURRENT_ALLOC_VARS_QUALIFIERS size_t __current_allocsz CURRENT_ALLOC_VARS_QUALIFIERS_POST;
 CURRENT_ALLOC_VARS_QUALIFIERS int __currently_freeing CURRENT_ALLOC_VARS_QUALIFIERS_POST;
 CURRENT_ALLOC_VARS_QUALIFIERS int __currently_allocating CURRENT_ALLOC_VARS_QUALIFIERS_POST;
+#ifndef ALLOC_EVENT_THREAD_LOCAL
+#define ALLOC_EVENT_THREAD_LOCAL __thread
+#endif
 
 /* these are our per-allocfn caller wrappers */
 
@@ -390,6 +393,9 @@ ALLOC_EVENT_ATTRIBUTES \
 void ALLOC_EVENT(post_nonnull_free)(void *userptr) \
 {} \
  \
+/* Set in the pre hook, used in the post; a realloc can nest only within the allocator. */ \
+static ALLOC_EVENT_THREAD_LOCAL unsigned char allocator_namefrag ## _realloc_policies[4]; \
+static ALLOC_EVENT_THREAD_LOCAL unsigned allocator_namefrag ## _realloc_depth; \
 ALLOC_EVENT_ATTRIBUTES \
 void ALLOC_EVENT(pre_nonnull_nonzero_realloc)(void *userptr, size_t size, const void *caller) \
 { \
@@ -409,6 +415,11 @@ void ALLOC_EVENT(pre_nonnull_nonzero_realloc)(void *userptr, size_t size, const 
 	/* BUT some bigallocs are just big; they needn't have children.  */ \
 	/* For those, does it matter if we delete and then re-create the bigalloc record? */ \
 	/* I don't see why it should. */ \
+	/* The trailer may move or be trashed too: keep its policies for the post hook. */ \
+	/* FIXME: an attach or detach by another thread meanwhile is lost. */ \
+	if (initial_lifetime_policies) \
+		allocator_namefrag ## _realloc_policies[allocator_namefrag ## _realloc_depth++ % 4] = \
+			__atomic_load_n(lifetime_policies_byte(insert_for_chunk(userptr, sizefn)), __ATOMIC_ACQUIRE) >> 4; \
 	index_namefrag ## _index_delete(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), \
 		arena_info_for_userptr(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), userptr), \
 		userptr/*, malloc_usable_size(ptr)*/, sizefn); \
@@ -436,6 +447,25 @@ void ALLOC_EVENT(post_nonnull_nonzero_realloc)(void *userptr, \
 		new_allocptr, \
 		sizefn\
 	); \
+	if (initial_lifetime_policies) \
+	{ \
+		unsigned lp = allocator_namefrag ## _realloc_policies[--allocator_namefrag ## _realloc_depth % 4]; \
+		if (new_allocptr && new_allocptr != userptr) \
+		{ \
+			/* A new chunk: the old one is freed, whoever held it. */ \
+			insert_for_chunk(new_allocptr, sizefn)->common.lifetime_policies = MANUAL_DEALLOCATION_FLAG; \
+			static _Bool warned; \
+			if (HAS_LIFETIME_POLICIES_ATTACHED(lp) && !__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED)) \
+				fputs("liballocs: realloc moved a block that a lifetime policy still holds; " \
+					"its holder now refers to freed memory. Fix: do not realloc memory a language runtime holds\n", stderr); \
+		} \
+		else \
+		{ \
+			INSERT_TYPE *lti = insert_for_chunk(userptr, sizefn); \
+			lifetime_policies_clear(lti, ~lp & 0xf); \
+			lifetime_policies_set(lti, lp); \
+		} \
+	} \
 }
 /* Now the allocator itself. */
 #define ALLOC_EVENT_ALLOCATOR_DEFS4(allocator_namefrag, index_namefrag, sizefn, do_lifetime_policies) \
