@@ -3,7 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
+#include <unistd.h>
 #include <sys/auxv.h>
+#include <sys/stat.h>
 #include "liballocs_private.h"
 #include "meta-version.h"
 
@@ -29,4 +31,10 @@ const char *meta_user_cache_dir(void)
 	}
 	computed = 1;
 	return dir;
+}
+
+__attribute__((visibility("hidden")))
+_Bool is_only_ours(const struct stat *statbuf)
+{
+	return statbuf->st_uid == geteuid() && !(statbuf->st_mode & (S_IWGRP | S_IWOTH));
 }
