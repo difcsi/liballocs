@@ -61,18 +61,11 @@ echo "all_obj_meta_file: $all_obj_meta_file" 1>&2
 # second pass -- we read input grouped by source file then line number
 keep_old_source_line=0
 have_matched_this_source_line=0
-# an instruction whose type is known (see objdumpallocs) needs only that one of its source line
-declare -A srcmeta_by_type
-while read -r srcmeta_sourcefile srcmeta_sourceline srcmeta_sourceline_end srcmeta_rest; do
-    type="${srcmeta_rest#*$'\t'}"
-    srcmeta_by_type["$srcmeta_sourcefile $srcmeta_sourceline ${type/$'\t'00000/ }"]="$srcmeta_rest"
-done <"$all_source_meta_file"
-
 while read -r obj func addr sourcefile sourceline sourceline_end typ rest; do
     #echo "read line for obj $obj sourcefile $sourcefile" 1>&2
-    srcmeta_of_type="${srcmeta_by_type["$sourcefile $sourceline $typ $rest"]}"
-    if [[ -n "$srcmeta_of_type" ]]; then
-        echo "$obj"$'\t'"$func"$'\t'"$addr"$'\t'"$sourcefile"$'\t'"$sourceline"$'\t'"$sourceline_end"$'\t'"$srcmeta_of_type"$'\t'
+    if [[ "$typ" != '$FAILED$' ]]; then # the compiler has marked it with its type
+        rest="$typ $rest"
+        echo "$obj"$'\t'"$func"$'\t'"$addr"$'\t'"$sourcefile"$'\t'"$sourceline"$'\t'"$sourceline_end"$'\t\t'"${rest% *}"$'\t'"${rest##* }"$'\t'
         continue
     fi
     
