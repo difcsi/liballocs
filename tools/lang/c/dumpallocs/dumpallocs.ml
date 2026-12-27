@@ -594,7 +594,34 @@ let sizeofnessToString sz = match sz with
   | TooComplex -> "too complex"
   | Undet -> "undet"
 
-(* The environment maps local variables to sizeofness; one it lacks is Undet, i.e. some number.
+let known sz = sz <> Undet && sz <> TooComplex
+
+(* Where two paths meet, a variable keeps only what they agree on. *)
+let joinSizes sz1 sz2 = match (sz1, sz2) with
+     (_, _) when sz1 = sz2 -> sz1
+   | (Existing(ts1, _), Existing(ts2, _)) when ts1 = ts2 -> Existing(ts1, false)
+   | _ -> TooComplex
+
+let agreed sizes = fold_left joinSizes (snd (hd sizes)) (map snd sizes)
+let agreedEnv env = map (fun (vid, sizes) -> (vid, agreed sizes)) env
+
+(* If an expression's size depends on the path: the variable that brings the difference, and
+   the size after each of its assignments. *)
+let sizesByPath env (eval : (int * sz) list -> sz) =
+   let env' = agreedEnv env in
+   fold_left (fun found (vid, sizes) ->
+      if found <> None || agreed sizes <> TooComplex then found else
+      let sizes = map (fun (n, sz) -> (n, eval ((vid, sz) :: env'))) sizes in
+      if agreed sizes = TooComplex && exists (fun (_, sz) -> known sz) sizes then Some(vid, sizes) else None
+   ) None env
+
+(* The assignments of a function that give a variable a size, numbered from 1. *)
+let numbered : (instr * int) list ref = ref []
+let numberOf i = try assq i !numbered with Not_found ->
+   let n = length !numbered + 1 in numbered := (i, n) :: !numbered; n
+
+(* The environment maps local variables to sizeofness, after each assignment that may have been
+   the last; 0 is any that gives no size. A variable it lacks is Undet, i.e. some number.
    We never map one that is volatile, or whose address is taken: who knows when it changes. *)
 let updateEnvForInstr env (i: Cil.instr) (gs : Cil.global list) =
    let forget env lv = match lv with
@@ -603,12 +630,13 @@ let updateEnvForInstr env (i: Cil.instr) (gs : Cil.global list) =
    in
    match i with
      Set((Var(v), NoOffset), e, _, _) when not v.vglob && not v.vaddrof && not (hasAttribute "volatile" (typeAttrs v.vtype)) -> begin
-       match getSizeExpr e env gs with
-           Undet -> remove_assoc v.vid env
-         | szness -> (
+       match sizesByPath env (fun env -> getSizeExpr e env gs), getSizeExpr e (agreedEnv env) gs with
+           Some(_, sizes), _ -> (v.vid, sizes) :: (remove_assoc v.vid env)
+         | None, Undet -> remove_assoc v.vid env
+         | None, szness -> (
          debug_print 2 ("found some sizeofness in assignment to: " ^ v.vname ^ " (vid " ^ (string_of_int v.vid) ^ ", sizeofness " ^ (sizeofnessToString szness) ^  ")\n");
          flush Stdlib.stderr;
-         (v.vid, szness) :: (remove_assoc v.vid env))
+         (v.vid, [(numberOf i, szness)]) :: (remove_assoc v.vid env))
      end
    | Call(Some(lv), _, _, _, _) -> forget env lv
    | Asm(_, _, outs, _, _, _) -> fold_left (fun env (_, _, lv) -> forget env lv) env outs
@@ -618,22 +646,20 @@ let updateEnvForStmt env (s: Cil.stmt) (gs : Cil.global list) = match s.skind wi
      Instr(is) -> fold_left (fun env i -> updateEnvForInstr env i gs) env is
    | _ -> env
 
-(* Where two paths meet, a variable keeps only what they agree on. *)
-let joinSizes sz1 sz2 = match (sz1, sz2) with
-     (_, _) when sz1 = sz2 -> sz1
-   | (Existing(ts1, _), Existing(ts2, _)) when ts1 = ts2 -> Existing(ts1, false)
-   | _ -> TooComplex
-
 let joinEnvs env1 env2 =
-   let find vid env = try assoc vid env with Not_found -> Undet in
-   (map (fun (vid, sz) -> (vid, joinSizes sz (find vid env2))) env1)
-   @ (map (fun (vid, sz) -> (vid, joinSizes Undet sz))
-       (filter (fun (vid, _) -> not (mem_assoc vid env1)) env2))
+   let union join l1 l2 =
+     (map (fun (k, x) -> (k, try join x (assoc k l2) with Not_found -> x)) l1)
+     @ (filter (fun (k, _) -> not (mem_assoc k l1)) l2)
+   in
+   let withAll env others = env @ (map (fun (vid, _) -> (vid, [(0, Undet)]))
+       (filter (fun (vid, _) -> not (mem_assoc vid env)) others))
+   in
+   union (union joinSizes) (withAll env1 env2) (withAll env2 env1)
 
 (* Propagate from each statement to its successors, until nothing changes. Returns
    the environment on entry to each statement, by sid. Joining with what we had can only
    take a variable towards TooComplex, so this terminates. *)
-let propagateSizeEnv (f : Cil.fundec) (gs : Cil.global list) : (int, (int * sz) list) H.t =
+let propagateSizeEnv (f : Cil.fundec) (gs : Cil.global list) : (int, (int * (int * sz) list) list) H.t =
    let entryEnvs = H.create 17 in
    let changed = ref true in
    (match f.sbody.bstmts with [] -> () | s :: _ -> H.replace entryEnvs s.sid []);
@@ -660,8 +686,10 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
   
   (* the mapping of local variables to their sizeofness: on entry to
    * each statement, and before the instruction we are visiting *)
-  val entryEnvs : (int, (int * sz) list) H.t ref = ref (H.create 1)
-  val sizeEnv : (int * sz) list ref = ref []
+  val entryEnvs : (int, (int * (int * sz) list) list) H.t ref = ref (H.create 1)
+  val sizeEnv : (int * (int * sz) list) list ref = ref []
+  (* copies of allocation calls, for one path each, and their sizeofness there *)
+  val copies : (instr * sz) list ref = ref []
   
   (* We build a big string of all our output. *)
   val collectedOutput : string ref = ref ""
@@ -699,11 +727,91 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
 
   val currentFunc : fundec ref = ref dummyFunDec
 
+  (* Where the path decides the type of an allocation, keep a number for the last assignment to the
+     size variable in a new variable, and test it around a copy of the call for each type.
+     Not for indirect calls, as we only guess that they allocate. *)
+  method splitAllocs (f: fundec) =
+    let gs = fl.globals in
+    let rec byType sizes = match sizes with
+        [] -> []
+      | (_, sz) :: _ ->
+          let same, others = partition (fun (_, sz') -> joinSizes sz sz' <> TooComplex) sizes in
+          (map fst same, agreed same) :: byType others
+    in
+    let typesOfCall env i = match i with
+        Call(Some(_), Lval(Var(fn), NoOffset), args, _, _) when isFunctionType fn.vtype ->
+          (match sizesByPath env (fun env -> match getAllocExpr i (Some(fn)) args env fn.vtype gs with Some(sz) -> sz | None -> Undet) with
+              Some(vid, sizes) ->
+                let typed, untyped = partition (fun (_, sz) -> known sz) sizes in
+                let types = byType typed in
+                if length types > 4 then None
+                else Some(vid, types @ byType (map (fun (n, _) -> (n, Undet)) untyped))
+            | None -> None)
+      | _ -> None
+    in
+    let instrsWithEnvs s = match s.skind, H.find_opt !entryEnvs s.sid with
+        Instr(is), Some(env) -> snd (fold_left_map (fun env i -> (updateEnvForInstr env i gs, (env, i))) env is)
+      | _ -> []
+    in
+    let paths = ref [] in
+    let need vid = if not (mem_assoc vid !paths) then paths := (vid, makeTempVar f ~name:"__cil_path" intType) :: !paths in
+    let rec findNeeded () =
+      let n = length !paths in
+      iter (fun s -> iter (fun (env, i) -> match i with
+          Set((Var(v), NoOffset), e, _, _) when mem_assoc v.vid !paths ->
+            (match sizesByPath env (fun env -> getSizeExpr e env gs) with Some(vid, _) -> need vid | None -> ())
+        | _ -> (match typesOfCall env i with Some(vid, _) -> need vid | None -> ())
+      ) (instrsWithEnvs s)) f.sallstmts;
+      if length !paths > n then findNeeded ()
+    in
+    findNeeded ();
+    let path vid = (Var(assoc vid !paths), NoOffset) in
+    let setPath l lv e = match lv with
+        (Var(v), _) when mem_assoc v.vid !paths -> [Set(path v.vid, e, l, l)]
+      | _ -> []
+    in
+    let split (env, i) = match i, typesOfCall env i with
+        Call(lv, fe, args, l, el), Some(vid, types) ->
+          let rec test types = mkBlock [match types with
+              (ns, sz) :: (_ :: _ as others) ->
+                let is n = BinOp(Eq, Lval(path vid), integer n, intType) in
+                let isOneOf = fold_left (fun e n -> BinOp(LOr, e, is n, intType)) (is (hd ns)) (tl ns) in
+                mkStmt (If(isOneOf, test [(ns, sz)], test others, l, el))
+            | _ ->
+                let copy = Call(lv, fe, args, l, el) in
+                copies := (copy, snd (hd types)) :: !copies; mkStmtOneInstr copy]
+          in
+          (test types).bstmts
+      | _ -> [mkStmt (Instr(i :: (match i with
+            Set((Var(v), NoOffset) as lv, e, l, _) ->
+              (match sizesByPath env (fun env -> getSizeExpr e env gs) with
+                  Some(vid, _) when vid = v.vid || not (mem_assoc v.vid !paths) -> []
+                | Some(vid, _) -> setPath l lv (Lval(path vid))
+                | None -> setPath l lv (if mem_assoc v.vid (updateEnvForInstr env i gs) then integer (numberOf i) else zero))
+          | Call(Some(lv), _, _, l, _) -> setPath l lv zero
+          | Asm(_, _, outs, _, _, l) -> concat_map (fun (_, _, lv) -> setPath l lv zero) outs
+          | _ -> [])))]
+    in
+    if !paths <> [] then begin
+      iter (fun s -> match instrsWithEnvs s with
+          [] -> ()
+        | is -> (match compactStmts (concat_map split is) with
+              [{ skind = Instr(_) as only; _ }] -> s.skind <- only
+            | stmts -> s.skind <- Block(mkBlock stmts))
+      ) f.sallstmts;
+      let l = f.svar.vdecl in
+      f.sbody.bstmts <- mkStmt (Instr(map (fun (_, v) -> Set((Var(v), NoOffset), zero, l, l)) !paths)) :: f.sbody.bstmts;
+      Cil.computeCFGInfo f false;
+      entryEnvs := propagateSizeEnv f gs
+    end
+
   method vfunc (f: fundec) : fundec visitAction = 
     currentFunc := f;
     Cil.prepareCFG(f);
     Cil.computeCFGInfo f false; 
+    numbered := [];
     entryEnvs := propagateSizeEnv f fl.globals;
+    self#splitAllocs f;
     (* if this is an allocation function, make it noinline -- this avoids 
      * the (rare) case where an allocation call is inlined. NOTE that -ffunction-sections
      * added by crunchcc is handling a different case, that of *out-of-line* call sites 
@@ -834,7 +942,8 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
                  Sizeof T lets us terminate
                  Sizeof V also lets us terminate
                  Mul where an arg is a Sizeof lets us terminate *)
-              let res = getAllocExpr i maybeFunvar args envBefore functionT fl.globals in
+              let res = match assq_opt i !copies with Some(sz) -> Some(sz)
+                | None -> getAllocExpr i maybeFunvar args (agreedEnv envBefore) functionT fl.globals in
               match res with
               | None -> SkipChildren (*this means it's not an allocation function *)
               | Some sz -> begin
