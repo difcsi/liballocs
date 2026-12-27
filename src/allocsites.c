@@ -154,3 +154,8 @@ const void *__liballocs_allocsite_by_id(allocsite_id_t id)
 	if (!entry) return NULL;
 	return (void*)(file_base_addr + entry->allocsite_vaddr);
 }
+_Bool __liballocs_allocsite_file_is_known(const void *allocsite)
+{
+	struct allocs_file_metadata *file = get_file(allocsite);
+	return file && __atomic_load_n(&file->metadata_loaded, __ATOMIC_ACQUIRE);
+}
