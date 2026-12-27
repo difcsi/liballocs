@@ -601,6 +601,7 @@ _Bool __liballocs_notify_unknown_static_address(const void *addr)
 static void free_file_metadata(void *afm_as_void)
 {
 	struct allocs_file_metadata *afm = (struct allocs_file_metadata *) afm_as_void;
+	deinit_allocsites_info(afm);
 	__runt_deinit_file_metadata(&afm->m);
 	__private_free(afm);
 }
@@ -640,6 +641,7 @@ void __static_file_allocator_notify_unload(const char *copied_filename)
 					/* Keep the meta-object: chunks still point to its uniqtypes. */
 					/* It's a match, so delete. FIXME: don't match by name (fragile);
 					 * load addr is better */
+					deinit_allocsites_info(afm); // the delete fails if a munmap cut the region off its parent
 					__liballocs_delete_bigalloc_at(b->begin, &__static_file_allocator);
 					// this will call the callback free_func we installed in the bigalloc
 				}
