@@ -487,7 +487,7 @@ void output_one_segment_metavec(int idx, ElfW(Phdr) *ph,
 					<< "))\" ; // alloc at 0x" << std::hex << i_rec->first << std::dec
 					<< " of kind " << i_rec->second.k
 					<< " (based on priority kind " << i_rec->second.priority_k << ")"
-					<< " (" << i_rec->second.extra_comment << ")"
+					<< " (" << escape_for_literal(escape_for_comment(i_rec->second.extra_comment)) << ")"
 					<< "\\n \\" << std::endl;
 			}
 			else
@@ -500,7 +500,7 @@ void output_one_segment_metavec(int idx, ElfW(Phdr) *ph,
 					         : i_next_rec->first - i_rec->first)
 					<< "))\" ; // of kind " << i_rec->second.k
 					<< " (based on priority kind " << i_rec->second.priority_k << ")"
-					<< " (" << i_rec->second.extra_comment << ")"
+					<< " (" << escape_for_literal(escape_for_comment(i_rec->second.extra_comment)) << ")"
 					<< "\\n \\" << std::endl;
 			}
 		};

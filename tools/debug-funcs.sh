@@ -52,7 +52,7 @@ read_debuglink () {
         echo "no debuglink in $1" 1>&2
         return 1
     fi
-    debuglink_off="$( echo "$debuglink_info" | sed 's/^[[:blank:]]*//' | tr -s '[:blank:]' '\t' | cut -f6 )"
+    debuglink_off="$( echo "$debuglink_info" | sed 's/^[[:blank:]]*//' | tr -s '[:blank:]' '\t' | cut -f6 | grep -x '[0-9a-f]*' )"
     echo "read debuglink_off: $debuglink_off" 1>&2
     if [ -n "$debuglink_off" ]; then
         debuglink_off_bytes=$( awk "BEGIN { print 0x$debuglink_off + 0; }" )
@@ -72,7 +72,7 @@ read_build_id () {
         echo "no build ID in $1" 1>&2
         return 1
     fi
-    build_id_note_off="$( echo "$build_id_info" | sed 's/^[[:blank:]]*//' | tr -s '[:blank:]' '\t' | cut -f6 )"
+    build_id_note_off="$( echo "$build_id_info" | sed 's/^[[:blank:]]*//' | tr -s '[:blank:]' '\t' | cut -f6 | grep -x '[0-9a-f]*' )"
     echo "read build-ID note off: $build_id_note_off" 1>&2
     if [ -n "$build_id_note_off" ]; then
         build_id_off_nbytes=$( awk "BEGIN { print 0x$build_id_note_off + 0; }" )

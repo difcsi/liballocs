@@ -179,15 +179,16 @@ int main(int argc, char **argv)
 		unsigned nameoff = opt_name ? stroff : 0;
 		if (opt_name)
 		{
-			cout << "APPEND_STRING(\"" << *opt_name << "\");\n";
+			// once for the assembler, once for C
+			cout << "APPEND_STRING(\"" << escape_for_literal(escape_for_literal(*opt_name)) << "\");\n";
 			stroff += opt_name->length() + 1 /* for the null */;
 		}
 		cout << "// extrasym from descr of priority kind " << i_sym->first.descr_priority_k;
 		cout << ", type ";
-		if (i_sym->first.t) cout << i_sym->first.t.summary();
+		if (i_sym->first.t) cout << escape_for_comment(i_sym->first.t.summary());
 		else cout << "(no type DIE)";
-		if (i_sym->first.pe) cout << "; program element " << i_sym->first.pe.summary();
-		else cout << "; no DIE; name is " << (i_sym->second ? *i_sym->second : "(no name)");
+		if (i_sym->first.pe) cout << "; program element " << escape_for_comment(i_sym->first.pe.summary());
+		else cout << "; no DIE; name is " << (i_sym->second ? escape_for_comment(*i_sym->second) : "(no name)");
 		if (i_sym->first.maybe_idx) cout << "; symbol index " << *i_sym->first.maybe_idx;
 		cout << "\n";
 		cout << ElfWstr(ASSEMBLE_ELF, _SYM) << "("
