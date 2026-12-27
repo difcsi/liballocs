@@ -558,6 +558,8 @@ static void do_munmap(void *addr, size_t requested_length, void *caller)
 			continue; // FIXME: use wide-character string funcs instead
 		}
 		struct mapping_sequence *seq = b->allocator_private;
+		/* Stacks of threads whose exit we missed. The rest of b may live on. */
+		__stack_allocator_delete_thread_stacks_under(b, cur, cur + remaining_length);
 		
 		/* Are we pre-truncating, post-truncating, splitting or wholesale deleting? */
 		assert(cur >= (char*) b->begin);

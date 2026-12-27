@@ -546,6 +546,13 @@ liballocs_err_t __static_symbol_allocator_get_info(void * obj, struct big_alloca
 
 void __stack_allocator_init(void) __attribute__((constructor(101)));
 _Bool __stack_allocator_notify_unindexed_address(const void *ptr);
+void __stack_allocator_notify_clone(void *begin, void *top);
+void __stack_allocator_notify_clone_failed(void *in_stack);
+void __stack_allocator_notify_thread_start(void);
+void __stack_allocator_notify_thread_exit(void);
+void __stack_allocator_notify_fork_child(void);
+void __stack_allocator_delete_thread_stacks_under(struct big_allocation *b,
+	const void *begin, const void *end) __attribute__((visibility("hidden")));
 
 void init_frames_info(struct allocs_file_metadata *file) __attribute__((visibility("hidden")));
 

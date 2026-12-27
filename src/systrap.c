@@ -46,6 +46,11 @@ void __liballocs_unwrap_sigaction(int sig, long ret, void **p_oldhandler, unsign
 	const struct program_sigaction *prev) __attribute__((weak));
 _Bool __static_file_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
 _Bool __static_segment_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
+void __stack_allocator_notify_clone(void *begin, void *top) __attribute__((weak));
+void __stack_allocator_notify_clone_failed(void *in_stack) __attribute__((weak));
+void __stack_allocator_notify_thread_start(void) __attribute__((weak));
+void __stack_allocator_notify_thread_exit(void) __attribute__((weak));
+void __stack_allocator_notify_fork_child(void) __attribute__((weak));
 extern _Bool __liballocs_is_initialized __attribute__((weak));
 int __liballocs_global_init(void);
 /* avoid standard headers */
@@ -242,6 +247,31 @@ long rt_sigaction_replacement(struct generic_syscall *s)
 #ifndef SYS_clone3
 #define SYS_clone3 435 /* x86-64 */
 #endif
+/* Does this call start a thread, i.e. share memory but neither our stack nor our TLS, and
+ * return at once? If so, where is its stack? A plain clone gives only the top. */
+static _Bool starts_thread(struct generic_syscall *gsp, void **out_begin, void **out_top)
+{
+	unsigned long long flags;
+	if (gsp->syscall_number == SYS_clone)
+	{
+		flags = gsp->args[0];
+		*out_begin = NULL;
+		*out_top = (void*) gsp->args[1];
+	}
+	else if (gsp->syscall_number == SYS_clone3)
+	{
+		const unsigned long long *clone_args = (const unsigned long long *) gsp->args[0];
+		if (!clone_args || (size_t) gsp->args[1] < 8 * sizeof *clone_args) return 0;
+		flags = clone_args[0];
+		if (!clone_args[5] || !clone_args[6]) return 0;
+		*out_begin = (void*) (uintptr_t) clone_args[5];
+		*out_top = (void*) (uintptr_t) (clone_args[5] + clone_args[6]);
+	}
+	else return 0;
+	return *out_top && (flags & /*CLONE_VM*/ 0x100) && !(flags & /*CLONE_VFORK*/ 0x4000)
+		&& (flags & /*CLONE_SETTLS*/ 0x80000);
+}
+
 /* A fork we trapped returns 0 in the child here, before any of the child's code
  * runs: the child owns its copy of the SIGBUS record. A vfork reaches the kernel
  * as a clone without CLONE_VM (libsystrap runs it so); a real vfork shares our
@@ -256,6 +286,13 @@ static void post_handling(struct generic_syscall *gsp, long int ret)
 					&& !(*(unsigned long long *) gsp->args[0] & /*CLONE_VM*/ 0x100))))
 	{
 		__liballocs_sigbus_fork_child();
+		if (&__stack_allocator_notify_fork_child) __stack_allocator_notify_fork_child();
+	}
+	void *begin, *top;
+	if (ret <= 0 && &__stack_allocator_notify_clone && starts_thread(gsp, &begin, &top))
+	{
+		if (ret == 0) __stack_allocator_notify_thread_start();
+		else __stack_allocator_notify_clone_failed((char*) top - 1);
 	}
 }
 
@@ -305,6 +342,13 @@ static void pre_handling(struct generic_syscall *gsp)
 	if (gsp->syscall_number == SYS_rt_sigaction
 			&& (int) gsp->args[0] == /*SIGILL*/ 4
 			&& gsp->args[1] != 0) gsp->args[1] = 0;
+	void *begin, *top;
+	if (gsp->syscall_number == SYS_exit)
+	{
+		if (&__stack_allocator_notify_thread_exit) __stack_allocator_notify_thread_exit();
+	}
+	else if (&__stack_allocator_notify_clone && starts_thread(gsp, &begin, &top))
+		__stack_allocator_notify_clone(begin, top);
 }
 
 static int maybe_trap_map_cb(struct maps_entry *ent, char *linebuf, void *interpreter_fname_as_void)
