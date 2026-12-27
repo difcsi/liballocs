@@ -93,7 +93,8 @@ static struct big_allocation *find_existing_brk_mapping(void *curbrk)
 		}
 		// we want to extend it to cover curbrk; is this sensible?
 		ssize_t gap = (intptr_t) curbrk - (intptr_t) mapping_b->end;
-		if (gap >= 0 && gap < (BIGGEST_SANE_USER_ALLOC>>1)) /* allow up to 2GB! too generous? */
+		if (gap < 0 || gap >= (BIGGEST_SANE_USER_ALLOC>>1)) return NULL; /* allow up to 2GB! too generous? */
+		else
 		{
 			// also check nothing is mapped in the gap?
 			// If we scan a 2GB window of pageindex, we might allocate
@@ -114,9 +115,47 @@ static struct big_allocation *find_existing_brk_mapping(void *curbrk)
 	}
 	return mapping_b;
 }
+static int find_heap_cb(struct maps_entry *ent, char *linebuf, void *arg)
+{
+	return 0 == strncmp(ent->rest, "[heap", 5);
+}
+/* If the dynamic linker is invoked directly, the kernel may put brk far from any file. */
+static struct big_allocation *add_detached_heap_mapping(void)
+{
+	char linebuf[8192];
+	struct maps_entry entry;
+	int found = 0;
+	for (int i = 0; !found && i < 2; ++i)
+	{
+		/* An empty brk area is not in the maps file. */
+		if (i == 1 && sbrk(1) == (void*) -1) abort();
+		intptr_t handle = get_maps_handle();
+		found = for_each_maps_entry(handle, get_a_line_from_maps_fd,
+			linebuf, sizeof linebuf, &entry, find_heap_cb, NULL);
+		free_maps_handle(handle);
+	}
+	if (!found)
+	{
+		write_string("liballocs panic: no heap in the maps file\n");
+		abort();
+	}
+	/* With enough heap already, we get here with the bss in the same maps line. */
+	void *begin = (void*) entry.first;
+	if ((uintptr_t) begin < (uintptr_t) executable_end_addr
+			&& (uintptr_t) executable_end_addr < entry.second) begin = executable_end_addr;
+	struct mapping_sequence *seq = __private_nommap_malloc(sizeof (struct mapping_sequence));
+	if (!seq) abort();
+	bzero(seq, sizeof *seq);
+	_Bool augmented = __augment_mapping_sequence(seq, begin, (void*) entry.second,
+		PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, 0, NULL, NULL);
+	if (!augmented) abort();
+	return __add_mapping_sequence_bigalloc_with_seq(seq, __private_nommap_free);
+}
 static void create_brk_bigalloc(void *curbrk)
 {
 	struct big_allocation *mapping_b = find_existing_brk_mapping(curbrk);
+	_Bool detached = !mapping_b;
+	if (detached) mapping_b = add_detached_heap_mapping();
 	assert(!brk_mapping_bigalloc);
 	brk_mapping_bigalloc = mapping_b;
 
@@ -129,7 +168,7 @@ static void create_brk_bigalloc(void *curbrk)
 	 * Probably not. For now we simply create the brk bigalloc from the current
 	 * brk value to the end of the mapping. When we create a file bigalloc we will
 	 * notice the brk and snap its beginning back to the end of the data segment. */
-	void *brk_base_upper_bound = curbrk;
+	void *brk_base_upper_bound = detached ? brk_mapping_bigalloc->begin : curbrk;
 	ssize_t size = (uintptr_t) brk_mapping_bigalloc->end - (uintptr_t) brk_base_upper_bound;
 	if (!(size > 0))
 	{
