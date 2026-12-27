@@ -476,6 +476,7 @@ void __auxv_allocator_notify_init_stack_mapping_sequence(struct big_allocation *
 void __static_file_allocator_init(void) __attribute__((constructor(102)));
 struct file_metadata *__static_file_allocator_notify_load(void *handle, const void *load_site);
 void __static_file_allocator_notify_unload(const char *copied_filename);
+void __static_file_allocator_notify_munmap(void *addr, size_t length);
 
 void __brk_allocator_notify_brk(void *new_curbrk, const void *caller) __attribute__((visibility("hidden")));
 void __brk_allocator_init(void) __attribute__((visibility("hidden"),constructor(102)));
