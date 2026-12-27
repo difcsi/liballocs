@@ -33,7 +33,7 @@ pkgconfig_DATA = liballocs.pc
 liballocs_includedir = $(includedir)/liballocs
 liballocs_include_HEADERS = include/uniqtype.h include/uniqtype-defs.h include/generic_malloc_index.h include/liballocs.h include/uniqtype-bfs.h include/liballocs_cil_inlines.h include/memtable.h include/fake-libunwind.h include/allocsites.h \
   include/allocmeta.h include/allocs.h include/liballocs_config.h include/liballocs_ext.h include/linear_malloc_index.h \
-  include/malloc-meta.h include/metavec.h include/pageindex.h include/vec.h
+  include/malloc-meta.h include/meta-version.h include/metavec.h include/pageindex.h include/vec.h
 
 include/uniqtype.h include/uniqtype-defs.h:
 	for arg in $(LIBALLOCSTOOL_CFLAGS); do \
