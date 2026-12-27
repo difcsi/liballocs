@@ -1,6 +1,8 @@
 # Run by gdb: asks tools/gdb/liballocs.py about the objects in gdb-commands.c.
-import os, re, traceback
+import os, re, sys, traceback
 import gdb
+
+failed = []
 
 def expect(command, pattern):
     try:
@@ -8,8 +10,8 @@ def expect(command, pattern):
     except gdb.error as e:
         got = str(e) + "\n"
     if not re.fullmatch(pattern, got):
-        raise AssertionError("%s\nexpected: %s\ngot: %s" % (command, pattern, got))
-    print("ok: " + command)
+        failed.append(command)
+        print("%s\nexpected: %s\ngot: %s" % (command, pattern, got), file=sys.stderr)
 
 def at(text):
     """What whyis prints for the call on the line of main() with this text."""
@@ -50,6 +52,26 @@ def check():
     expect("whereis glob[4]", r"this thread stopped while holding a liballocs lock, so a query could hang; "
         r"let it run on first\n")
     gdb.execute("set var __liballocs_lock_depth = 0")
+    # an allocation exactly as big as what we ask about
+    expect("whereis *one", r"#0  \+0 in malloc chunk, \d+ bytes, node\[1\], allocated at main\+\d+\n" + TOP)
+    expect("whereis glob", r"#0  \+0 in symbol glob, 40 bytes, int\[10\]\n" + TOP)
+    # several types at one address
+    expect("whatreallyis wrapped", r"wrap\n")
+    expect("whatreallyis wrapped.only", r"int\n")
+    expect("whatreallyisat (void*)&wrapped", r"wrap\n")
+    expect("whatreallyis *u", r"num\n")
+    expect("whatreallyis u->i", r"int or float\n")
+    expect("whatreallyis *(int(*)[2])&glob[2]", r"part of int\[10\]\n")
+    # libc has no metadata, so there is no type; asking once must not lose the site
+    for _ in range(2):
+        expect("whyisat untyped", r"malloc chunk allocated at \w*strdup\+\d+.*\n")
+    # the other threads stay where they are
+    before = int(gdb.parse_and_eval("ticks"))
+    expect("whatreallyis glob", r"int\[10\]\n")
+    if int(gdb.parse_and_eval("ticks")) != before:
+        failed.append("another thread ran during a query")
+    expect("whereisat 0x4141414141414141", r"0x4141414141414141 is not a user address\n")
+    expect("whereisat -1", r"0xffffffffffffffff is not a user address\n")
     expect("whereisat (void*)0", r"liballocs has no answer: .+\n")
     expect("whereisat freed", r"liballocs(' answer .* doesn't contain| has no answer: ).+\n")
     expect("whereis 1+1", r"'1\+1' has no address; use whereisat with a pointer\n")
@@ -61,6 +83,14 @@ def check():
         expect("whereis loc.w[1]", r"#0  \+8 in \.w  double\[4\]\n#1  \+24 in \.loc  node\n"
             r"#2  \+\d+ in frame of %s, \d+ bytes\n" % f + TOP)
         expect("show backtrace past-main", r".* is off\.\n") # restored
+    gdb.execute("break leaf")
+    gdb.execute("continue")
+    expect("whyis loc.b", "local of leaf, called at " + at("leaf(") + "\n")
+    gdb.execute("continue") # to SIGABRT
+    while gdb.selected_frame().name() != "aborts":
+        gdb.execute("up")
+    expect("whatreallyis loc", r"node\n")
+    expect("whyis loc.w[1]", "local of aborts, called at " + at("aborts(") + "\n")
     gdb.execute("kill")
 
     gdb.execute("unset exec-wrapper")
@@ -71,6 +101,7 @@ def check():
 
 try:
     check()
+    assert not failed, failed
 except BaseException:
     traceback.print_exc()
     gdb.execute("quit 1")
