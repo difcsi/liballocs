@@ -22,8 +22,9 @@ without gdb attached, but set the environment variable
 LIBALLOCS_DELAY_STARTUP=10, then use `gdb -p` to attach.
 
 - Remember that liballocs can help you understand what is in memory during
-debugging. For some memory address 0x123456789, print pageindex[0x123456] to
-get the index of the outermost big_allocation covering that page of memory.
+debugging. For some memory address 0x123456789, print
+__liballocs_pageindex[0x123456] to get the index of the outermost
+big_allocation covering that page of memory.
 From there, navigate through the related big_allocation records (first_child,
 next_sib) as needed to understand what (or what liballocs thinks) is in memory
 at that location. (It would be nice to have some gdb macros to package this
