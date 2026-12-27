@@ -237,6 +237,7 @@ class AllocsCompilerWrapper(CompilerWrapper):
         for sym in self.allWrappedSymNames():
              stubsLinkArgs += ["-Wl,-plugin-opt=" + sym]
         definedMatches = self.listDefinedSymbolsMatching(linkedRelocFilename, self.allWrappedSymNames())
+        definesUsableSize = self.listDefinedSymbolsMatching(linkedRelocFilename, ["malloc_usable_size"]) != []
         with (self.makeErrFile(os.path.realpath(linkedRelocFilename) + ".fixuplog", "w+") if not errfile else errfile) as errfile:
             with open(stubsfile_name, "w") as stubsfile:
                 self.debugMsg("stubsfile is %s\n" % stubsfile.name)
@@ -322,17 +323,16 @@ class AllocsCompilerWrapper(CompilerWrapper):
                     stubsfile.write('#define __real_realloc __wrap___real_realloc\n')
                     stubsfile.write('#define __real_free __wrap___real_free\n')
                     stubsfile.write('#define __real_memalign __wrap___real_memalign\n')
-                    # PROBLEM: 'malloc_usable_size' is neither an allocation function
-                    # nor a free function. So we don't xwrap it. So no __real_malloc_usable_size
-                    # is created. So __terminal_hook_malloc_usable_size cannot look it up.
-                    # Our variously prefixed wrappers are created (hook_malloc_usable_size,
-                    # __terminal_hook_malloc_usable_size) but the global 'malloc_usable_size'
-                    # remains the original one, i.e. no __real_ alias and no __wrap_ top-level
-                    # alias (cf. malloc which has a caller wrapper, __wrap_malloc).
-                    # The __wrap___real_malloc_usable_size wrapper never gets called by
-                    # common-or-garden callers, owing to lack of --wrap.
-                    stubsfile.write('#define __real_malloc_usable_size __wrap___real_malloc_usable_size\n')
-                    stubsLinkArgs += ["-Wl,--defsym,__real_malloc_usable_size=malloc_usable_size"]
+                    # This has no caller-side wrapper, so xwrap it straight to our hook path.
+                    # The malloc itself needs the real size.
+                    if definesUsableSize:
+                        stubsLinkArgs += ["-Wl,-plugin-opt=malloc_usable_size"]
+                        stubsfile.write('size_t __real_malloc_usable_size(void *ptr);\n')
+                        stubsfile.write('size_t __wrap_malloc_usable_size(void *ptr)\n')
+                        stubsfile.write('{ return we_are_active ? __real_malloc_usable_size(ptr)\n')
+                        stubsfile.write('    : __wrap___real_malloc_usable_size(ptr); }\n')
+                    else:
+                        stubsLinkArgs += ["-Wl,--defsym,__real_malloc_usable_size=malloc_usable_size"]
                 else:
                     stubsfile.write('#define RELF_DEFINE_STRUCTURES\n')
                 stubsfile.write("#include \"" + self.getStubGenHeaderPath() + "\"\n")
