@@ -18,8 +18,8 @@ void __liballocs_uncache_all(const void *allocptr, unsigned long size)
 		if (__liballocs_ool_cache.validity & (1u << (i-1)))
 		{
 			assert((__liballocs_check_cache_sanity(&__liballocs_ool_cache), 1));
-			/* Uncache any object beginning anywhere within the passed-in range. */
-			if ((char*) __liballocs_ool_cache.entries[i].obj_base >= (char*) allocptr
+			/* Uncache any object overlapping the passed-in range. */
+			if ((char*) __liballocs_ool_cache.entries[i].obj_limit > (char*) allocptr
 					 && (char*) __liballocs_ool_cache.entries[i].obj_base < (char*) allocptr + size)
 			{
 				// unset validity and make this the next victim

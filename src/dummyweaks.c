@@ -281,6 +281,8 @@ struct big_allocation *__lookup_bigalloc_under_by_suballocator(const void *mem, 
 __attribute__((visibility("protected")))
 void __liballocs_lock(void) {}
 __attribute__((visibility("protected")))
+_Bool __liballocs_trylock(void) { return 1; }
+__attribute__((visibility("protected")))
 void __liballocs_unlock(void) {}
 __thread unsigned __liballocs_lock_depth;
 __thread unsigned long __liballocs_deferred_signals;
