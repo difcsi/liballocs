@@ -811,10 +811,10 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
               | None -> SkipChildren (*this means it's not an allocation function *)
               | Some sz -> begin
                 let allocString, isComplete = match sz with
-                  Existing(ts, isComplete) when isSinglyIndirectGenericPointerTypesig ts ->
+                  Existing(ts, isComplete) when isSinglyIndirectGenericPointerTypesig (decayArrayInTypesig ts) ->
                     ("__uniqtype____EXISTS1___PTR__1", true)
                 | Existing(ts, isComplete) ->
-                    ((symnameFromSig ts), isComplete)
+                    ((symnameFromSig (decayArrayInTypesig ts)), isComplete)
                 | Synthetic(tss) ->
                     let idl = dwarfIdlExprFromSynthetic tss (identFromString ("dumpallocs_synthetic_" ^ (trim fileAndLine)))
                     in (idl, false)
