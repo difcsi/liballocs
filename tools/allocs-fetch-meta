@@ -52,6 +52,7 @@ def by_build_id(base, build_id, suffix="-meta.so"):
 
 class Binary:
     def __init__(self, path):
+        self.path = path
         self.realpath = os.path.realpath(path)
         s = os.stat(self.realpath)
         self.file_id = (s.st_dev, s.st_ino)
@@ -309,6 +310,8 @@ def more_than_data(path):
 
 def generate(binary, work, log_name):
     debug_info = find_debug_info(binary) or download(binary, work)
+    if sys.stderr and sys.stderr.isatty():
+        print("%s: making metadata, this can take minutes" % binary.path, file=sys.stderr, flush=True)
     with open(log_name, "w+b", buffering=0) as log:
         made = make_metadata(binary, debug_info, work, log)
         if made and not is_unchanged(binary):
