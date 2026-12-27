@@ -1517,7 +1517,8 @@ static int add_missing_cb(struct maps_entry *ent, char *linebuf, void *args_as_v
 		 * of the mapping is bss from the executable. This messes us up because
 		 * static_file_allocator wants there to be a mapping_entry for the
 		 * highest vaddr in the file, which could be the end of bss. */
-		if ((uintptr_t) obj < (uintptr_t) args->end_addr)
+		if ((uintptr_t) obj < (uintptr_t) args->end_addr
+			&& (uintptr_t) args->end_addr <= ent->second)
 		{
 			/* This mapping is actually partly bss. Fake up an entry
 			 * that covers just the bss. */
