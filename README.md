@@ -257,14 +257,21 @@ libraries it loads, there is a command that does it in one go.
 
 It takes the debugging information from the binary itself, from debug
 files on your machine, or failing that from the debuginfod servers listed
-in `DEBUGINFOD_URLS` (for this you need `debuginfod-find`). The metadata
-goes in `~/.cache/liballocs`, or in `$XDG_CACHE_HOME/liballocs` if that is
-set, and the run-time finds it there. With `--install` it goes in
-`$META_BASE` (by default `/usr/lib/meta`) instead, and with `--retry` the
-command also tries binaries it would skip because they failed in the last
-week. Debugging information usually doesn't say what type a heap
-allocation has, so for that you still need the source code, or to build
-with `allocscc`.
+in `DEBUGINFOD_URLS` (for this you need `debuginfod-find`). It needs
+`python3`, `make` and a C compiler, and the C library can take it a minute
+or two. The metadata goes in `~/.cache/liballocs`, or in
+`$XDG_CACHE_HOME/liballocs` if that is set, and the run-time finds it
+there. To undo everything, delete that directory; it also has what older
+versions made. With `--install` the metadata goes in `$META_BASE` (by
+default `/usr/lib/meta`) instead, and with `--retry` the command also
+tries binaries it would skip because they failed in the last week.
+Debugging information usually doesn't say what type a heap allocation
+has, so for that you still need the source code, or to build with
+`allocscc`.
+
+The servers in `DEBUGINFOD_URLS` are told the build IDs of your programs,
+and what they answer is parsed on your machine, so list only servers you
+trust with both. `sudo` normally drops this variable.
 
 If you've got this far, you may as well run the tests.
 
