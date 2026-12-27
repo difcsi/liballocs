@@ -72,7 +72,7 @@ static void *prologue_get_first_non_displaced(const void *func, const void *func
 	while (nbytes_decoded < NBYTES_TO_CLOBBER)
 	{
 		// decode one, check we can 
-		struct decoded_insn_info info = (struct decoded_insn_info) { }; //instr_len_extended(insbyte, func_limit);
+		struct decoded_insn_info info = instr_len_extended(insbyte, func_limit);
 		if (info.len == 0) /* error */ return NULL;
 		if (info.relocatable_fields[0].reloc_type != 0) MAYBE_APPEND_ONE_FIELD(info.relocatable_fields[0]);
 		if (info.relocatable_fields[1].reloc_type != 0) MAYBE_APPEND_ONE_FIELD(info.relocatable_fields[1]);
@@ -119,14 +119,11 @@ void *write_monopoline_and_detour(void *func, void *func_limit,
 	unsigned n_reloc_fields = 4;
 	void *first_non_displaced = prologue_get_first_non_displaced(func, func_limit,
 		reloc_fields, byte_offsets, &n_reloc_fields);
+	if (!first_non_displaced) return NULL;
 	unsigned ndisplaced_bytes = (unsigned char *) first_non_displaced - (unsigned char*) func;
 
 	// create the trampoline, beginning with the displaced instructions
 	memcpy((char*) trampoline_buf, func, ndisplaced_bytes);
-	fprintf(stderr, "Displaced instruction bytes are:");
-	for (unsigned i = 0; i < ndisplaced_bytes; ++i) fprintf(stderr,
-		" %02x", ((unsigned char*) trampoline_buf)[i]);
-	fprintf(stderr, "\n");
 
 	// apply any relocations
 	for (unsigned i = 0; i < n_reloc_fields; ++i)
@@ -150,7 +147,6 @@ void *write_monopoline_and_detour(void *func, void *func_limit,
 		(uintptr_t) func + ndisplaced_bytes);
 	*(void**) detour_func_orig_callee_slot = trampoline_buf;
 
-	uint32_t buf;
 	/* Finally, plumb in the detour function. PROBLEM: the detour function
 	 * is in *our* code, allocsld. That is NOT necessarily within +/i 2GB (PC32 range)
 	 * from the stuff we've mapped, which is at the inferior ld.so location and
@@ -172,13 +168,6 @@ void *write_monopoline_and_detour(void *func, void *func_limit,
 	memcpy_and_relocate((void*) func,
 		jump_to_detour,
 		(uintptr_t) detour_func);
-	memcpy(&buf, (char*) func + 1, 4); /* the 32-bit displacement is at an offset of 1 byte */
-	fprintf(stderr, "After relocation, 4-byte PC32 offset from %p is 0x%x "
-		"(signed displacement: %d; should point to %p)\n",
-		(char*) func + 1,
-		buf,
-		(int)((intptr_t) detour_func - (intptr_t) (func + 1)),
-		detour_func);
 	extern size_t trampoline_exit_size;
 	return (char*) trampoline_buf + ndisplaced_bytes + trampoline_exit_size;
 }
@@ -224,34 +213,39 @@ _Bool walk_all_ld_so_symbols(struct link_map *ld_so_link_map, void *arg)
 	if (fd_meta == -1) goto out_notloaded;
 	struct loadee_info ld_so_meta = load_from_fd(fd_meta, "metadata object for " SYSTEM_LDSO_PATH,
 		/* loadee_base_addr_hint */ (uintptr_t) 0, NULL, NULL);
-	if (!ld_so_meta.dynamic_vaddr) goto out; // harsh but go with it for now
+	if (!ld_so_meta.dynamic_vaddr || !ld_so_meta.dynamic) goto out; // harsh but go with it for now
 	ElfW(Dyn) *meta_dyn = (ElfW(Dyn) *) (ld_so_meta.dynamic_vaddr + ld_so_meta.base_addr);
 	// also look for  'extrasyms' and walk those
 	ElfW(Sym) *extrasyms_sym = symbol_lookup_in_dyn(meta_dyn,
 		ld_so_meta.base_addr, "extrasyms");
-	if (!extrasyms_sym) abort();
+	if (!extrasyms_sym) goto out;
 	ElfW(Sym) *extrasyms = sym_to_addr_given_base(ld_so_meta.base_addr, extrasyms_sym);
 	// we need extrastr too
 	ElfW(Sym) *extrastr_sym = symbol_lookup_in_dyn(meta_dyn,
 		ld_so_meta.base_addr, "extrastr");
-	if (!extrastr_sym) abort();
+	if (!extrastr_sym) goto out;
 	unsigned char *extrastr = sym_to_addr_given_base(ld_so_meta.base_addr, extrastr_sym);
-	if (!extrasyms) abort();
+	if (!extrasyms) goto out;
 	ITERATE_SYMTAB(extrasyms, extrastr, extrasyms_sym->st_size / sizeof (ElfW(Sym)));
 
 	// FIXME: we should really close/unload the meta file we just loaded
 	// munmap(ld_so_meta.
 out:
 	close(fd_meta);
-out_notloaded:
 	return 1;
+out_notloaded:
+	return 0;
 }
 
 struct linear_malloc_index_instance *linear_malloc;
-struct trampoline_buf_info {
-	void *nextfree;
-	void *limit;
+struct ld_so_malloc_func {
+	const char *name;
+	void *detour;
+	void *orig_slot;
+	void *entry;
+	size_t size;
 };
+static void patch_ld_so_malloc(void *trampoline_buf, void *trampoline_buf_limit);
 
 __attribute__((visibility("hidden")))
 void instrument_ld_so_allocators(uintptr_t ld_so_load_addr)
@@ -340,12 +334,7 @@ void instrument_ld_so_allocators(uintptr_t ld_so_load_addr)
 	void *rwx_buf = mmap((void*) (ld_so_load_addr - 8192), 4096,
 		PROT_READ|PROT_WRITE|PROT_EXEC, FLAGS, -1, 0);
 	hard_assert((uintptr_t) rwx_buf < (uintptr_t) -4095);
-	struct trampoline_buf_info trampoline_info = {
-		.nextfree = rwx_buf,
-		.limit = (char*) rwx_buf + 4096
-	};
-
-	walk_all_ld_so_symbols(&fake_ld_so_link_map, &trampoline_info);
+	patch_ld_so_malloc(rwx_buf, (char*) rwx_buf + 4096);
 	// now we don't need the trampolines to be writable
 	mprotect(rwx_buf, 4096, PROT_READ|PROT_EXEC);
 }
@@ -532,46 +521,57 @@ static
 _Bool instr_cb(ElfW(Sym) *sym, unsigned char *dynstr,
 	uintptr_t load_addr, void *arg)
 {
-	struct trampoline_buf_info *trampoline_buf_info = (struct trampoline_buf_info *) arg;
-
 	const char *name = dynstr + sym->st_name;
-	// FIXME: get these names from elsewhere
-	// (where? simply a constant string in the meta-DSO perhaps?...)
-	if (0 == strcmp(name, "__minimal_malloc")
-	||  0 == strcmp(name, "__minimal_calloc")
-	||  0 == strcmp(name, "__minimal_realloc")
-	||  0 == strcmp(name, "__minimal_free")
-	)
+	for (struct ld_so_malloc_func *f = (struct ld_so_malloc_func *) arg; f->name; ++f)
 	{
-		void *function_entry = sym_to_addr_given_base(load_addr, sym);
+		if (0 != strcmp(name, f->name)) continue;
+		f->entry = sym_to_addr_given_base(load_addr, sym);
+		f->size = sym->st_size; // FIXME: wrong for IFUNCs?
 		debug_printf(0, "ld.so defines a malloc-family function: %s at %p (%p+0x%lx)\n", name,
-			function_entry, (void*) load_addr, (unsigned long) sym->st_value);
-		size_t function_size = sym->st_size; // FIXME: wrong for IFUNCs?
-		void *protect_begin = RELF_ROUND_DOWN_PTR_(function_entry, page_size);
-		void *protect_end = RELF_ROUND_UP_PTR_(function_entry + NBYTES_TO_CLOBBER, page_size);
-		int ret = mprotect(protect_begin,
-			(uintptr_t) protect_end - (uintptr_t) protect_begin,
-			PROT_READ|PROT_WRITE);
-#define case_(stem) (0 == strcmp(name, "__minimal_" #stem )) { \
- void *ret = write_monopoline_and_detour( \
-				/* void *func */ function_entry, \
-				/* void *func_limit */(char*) function_entry + function_size, \
-				allocsld_detour_ ## stem, \
-				&orig_ ## stem, \
-				trampoline_buf_info->nextfree, \
-				trampoline_buf_info->limit \
-				); \
- debug_printf(0, "redirected __minimal_ " #stem " to a trampoline of length %d at %p\n", (int)((uintptr_t) ret - (uintptr_t) trampoline_buf_info->nextfree), trampoline_buf_info->nextfree); \
- trampoline_buf_info->nextfree = ret; \
-}
-		if case_(malloc)
-		else if case_(calloc)
-		else if case_(realloc)
-		else if case_(free)
-
-		ret = mprotect(protect_begin,
-			(uintptr_t) protect_end - (uintptr_t) protect_begin,
-			PROT_READ|PROT_EXEC);
+			f->entry, (void*) load_addr, (unsigned long) sym->st_value);
 	}
 	return 1; // keep going
+}
+
+static void patch_ld_so_malloc(void *trampoline_buf, void *trampoline_buf_limit)
+{
+	// FIXME: get these names from elsewhere
+	// (where? simply a constant string in the meta-DSO perhaps?...)
+#define entry(stem) { "__minimal_" #stem, allocsld_detour_ ## stem, &orig_ ## stem }
+	struct ld_so_malloc_func funcs[] = {
+		entry(malloc), entry(calloc), entry(realloc), entry(free), { NULL }
+	};
+#undef entry
+	orig_malloc_usable_size = ld_so_malloc_usable_size;
+	_Bool have_meta = walk_all_ld_so_symbols(&fake_ld_so_link_map, funcs);
+	/* The detours call each other's originals, so patch all the functions or none. */
+	for (struct ld_so_malloc_func *f = funcs; f->name; ++f)
+	{
+		if (!f->entry)
+		{
+			if (have_meta) fprintf(stderr, "allocsld: cannot instrument %s: not in the ld.so's metadata\n",
+				f->name);
+			return;
+		}
+		if (!prologue_get_first_non_displaced(f->entry, (char*) f->entry + f->size, NULL, NULL, NULL))
+		{
+			fprintf(stderr, "allocsld: cannot instrument %s: unknown or unmovable instruction in its first bytes\n",
+				f->name);
+			return;
+		}
+	}
+	for (struct ld_so_malloc_func *f = funcs; f->name; ++f)
+	{
+		void *protect_begin = RELF_ROUND_DOWN_PTR_(f->entry, page_size);
+		void *protect_end = RELF_ROUND_UP_PTR_(f->entry + NBYTES_TO_CLOBBER, page_size);
+		mprotect(protect_begin, (uintptr_t) protect_end - (uintptr_t) protect_begin,
+			PROT_READ|PROT_WRITE);
+		void *ret = write_monopoline_and_detour(f->entry, (char*) f->entry + f->size,
+			f->detour, f->orig_slot, trampoline_buf, trampoline_buf_limit);
+		debug_printf(0, "redirected %s to a trampoline of length %d at %p\n", f->name,
+			(int)((uintptr_t) ret - (uintptr_t) trampoline_buf), trampoline_buf);
+		trampoline_buf = ret;
+		mprotect(protect_begin, (uintptr_t) protect_end - (uintptr_t) protect_begin,
+			PROT_READ|PROT_EXEC);
+	}
 }

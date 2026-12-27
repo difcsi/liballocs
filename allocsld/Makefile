@@ -82,6 +82,7 @@ allocsld.so: LDFLAGS += -L$(LIBSYSTRAP)/build/$(shell uname -m) \
    -Wl,--spare-dynamic-tags,2 -Wl,-soname=allocsld.so -Wl,-Bsymbolic
 allocsld.so: LDLIBS += -Wl,--exclude-libs=libsystrap.a:librunt_preload.a \
    -lsystrap -lrunt_preload # HACK: use preload lib as it's more often built
+allocsld.so: $(LIBSYSTRAP)/build/$(shell uname -m)/libsystrap.a
 
 # We use the 'dynappend' tool to add a DT_DEBUG entry to our .dynamic section.
 # Normally only an executable gets these. But we are an executable, in the
