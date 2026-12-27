@@ -24,6 +24,10 @@ typedef bool _Bool;
 #include "librunt.h"
 #include "liballocs.h"
 
+#ifdef CHAIN_LOADER /* librunt's version calls libc functions that allocsld lacks */
+#define get_exe_command_basename() DONALD_NAME
+#endif
+
 #ifndef likely
 #define likely(cond) \
   __builtin_expect( (cond), 1 )
