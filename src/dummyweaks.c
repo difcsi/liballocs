@@ -353,6 +353,10 @@ unsigned short __liballocs_allocsite_id(const void *allocsite)
 { return (unsigned short) -1; }
 
 __attribute__((visibility("protected")))
+_Bool __liballocs_allocsite_file_is_known(const void *allocsite)
+{ return 0; }
+
+__attribute__((visibility("protected")))
 struct allocsite_entry *__liballocs_allocsite_entry_by_id(unsigned short id,
 	unsigned long *out_file_base_addr)
 {
@@ -481,6 +485,7 @@ void __liballocs_uncache_all(const void *allocptr, unsigned long size)
 {}
 
 _Bool __liballocs_notify_unindexed_address(const void *obj) { return 1; }
+_Bool __liballocs_notify_unknown_static_address(const void *obj) { return 0; }
 
 void *__liballocs_get_specific_by_allocator(const void *obj,
 		struct allocator *a, struct uniqtype **out_specific_type)

@@ -818,6 +818,8 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 		if (out_type)
 		{
 			struct allocsite_entry *entry = __liballocs_find_allocsite_entry_at(alloc_site);
+			if (__builtin_expect(!entry, 0) && __liballocs_notify_unknown_static_address(alloc_site))
+				entry = __liballocs_find_allocsite_entry_at(alloc_site);
 			alloc_uniqtype = entry ? entry->uniqtype : NULL;
 			/* Remember the unrecog'd alloc sites we see. */
 			if (!alloc_uniqtype && alloc_site && 
