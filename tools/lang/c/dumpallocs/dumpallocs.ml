@@ -595,14 +595,14 @@ let sizeofnessToString sz = match sz with
   | Undet -> "undet"
 
 (* The environment maps local variables to sizeofness; one it lacks is Undet, i.e. some number.
-   We never map one whose address is taken: who knows when it changes. *)
+   We never map one that is volatile, or whose address is taken: who knows when it changes. *)
 let updateEnvForInstr env (i: Cil.instr) (gs : Cil.global list) =
    let forget env lv = match lv with
        (Var(v), _) -> remove_assoc v.vid env
      | _ -> env
    in
    match i with
-     Set((Var(v), NoOffset), e, _, _) when not v.vglob && not v.vaddrof -> begin
+     Set((Var(v), NoOffset), e, _, _) when not v.vglob && not v.vaddrof && not (hasAttribute "volatile" (typeAttrs v.vtype)) -> begin
        match getSizeExpr e env gs with
            Undet -> remove_assoc v.vid env
          | szness -> (
