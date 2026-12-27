@@ -71,7 +71,7 @@ type sz =
     Undet
   | Existing of typsig * bool (* complete? *)
   | Synthetic of typsig list
-  | TooComplex (* used to ensure termination on seemingly unbounded types due to absence of flow control checks *)
+  | TooComplex (* a size, but not of any one type *)
 
 let complexity_threshold = 100
 
@@ -82,9 +82,21 @@ let dwarfIdlExprFromSynthetic tss ident : string =
        which are *packed*. The packed thing is the hardest but can be bodged for now. *)
     "structure_type " ^ ident ^ " { " ^ (List.fold_left ( fun s t -> s ^ "member : " ^ (dwarfidlFromSig t) ^ "; " ) "" tss) ^ "};"
 
-let maybeDecayArrayTypesig maybeTs = match maybeTs with
-    Existing(ts, isComplete) -> Existing(decayArrayInTypesig ts, isComplete)
-  | _ -> Undet
+let padded maybeTs = match maybeTs with
+    Existing(ts, _) -> Existing(ts, false)
+  | Synthetic(tss) -> Synthetic(tss @ [TSArray(typeSig charType, None, [])])
+  | _ -> maybeTs
+
+let flexibleArrayElement ts (gs : Cil.global list) = match ts with
+    TSComp(true, cname, _) ->
+        (match (try findStructTypeByName gs cname with Not_found -> voidType) with
+            TComp(ci, _) when ci.cfields <> [] ->
+                (match typeSig (hd (rev ci.cfields)).ftype with
+                    TSArray(tsElem, None, _) -> Some(tsElem)
+                  | TSArray(tsElem, Some(bound), _) when compare_cilint bound zero_cilint = 0 -> Some(tsElem)
+                  | _ -> None)
+          | _ -> None)
+  | _ -> None
 
 let rec getSizeExpr (ex: exp) (env : (int * sz) list) (gs : Cil.global list) : sz = 
   debug_print 2 ("Hello from getSizeExpr(" ^ (Pretty.sprint 80 (Pretty.dprintf "%a" d_exp ex)) ^ ") ... ");  flush Stdlib.stderr;
@@ -182,28 +194,34 @@ let rec getSizeExpr (ex: exp) (env : (int * sz) list) (gs : Cil.global list) : s
          let sz2 = getSizeExpr e2 env gs in
          match (sz1, sz2) with
              (Undet, Undet) -> Undet
+           | (TooComplex, _) -> TooComplex
+           | (_, TooComplex) -> TooComplex
+           | (Undet, Existing(ts, _)) when flexibleArrayElement ts gs <> None -> Undet
+           | (Existing(ts, _), Undet) when flexibleArrayElement ts gs <> None -> Undet
+           | (Undet, Synthetic(_)) -> padded sz2
+           | (Synthetic(_), Undet) -> padded sz1
            | (Undet, _) -> sz2
            | (_, Undet) -> sz1
            | (_, _)     ->  
-                    (* Multiplying two sizeofnesses together is weird. Just 
-                       go with the first one. *)
-                    sz1
+                    (* One of them is a count, but which? *)
+                    Undet
          end
    |  BinOp(PlusA, e1, e2, t) -> begin
          let sz1 = getSizeExpr e1 env gs in
          let sz2 = getSizeExpr e2 env gs in
          match (sz1, sz2) with
              (Undet, Undet) -> Undet
-           | (Undet, _) -> sz2 (* a bit weird, pre-padding but okay *) 
-           | (_, Undet) -> sz1 (* character padding *)
            | (TooComplex, _) -> TooComplex
            | (_, TooComplex) -> TooComplex
+           | (Undet, Existing(ts, _)) when flexibleArrayElement ts gs <> None -> padded sz2
+           | (Undet, _) -> Undet (* pre-padding *)
+           | (_, Undet) -> padded sz1 (* character padding *)
            | (Existing(s1, isComplete1), Existing(s2, isComplete2)) ->
                  (* If we're adding Xs to Xs, OR array of Xs to some more sizeof X, the whole
                     expr has sizeofness X *)
                  let decayedS1 = decayArrayInTypesig s1 in 
                  let decayedS2 = decayArrayInTypesig s2 in 
-                 if decayedS1 = decayedS2 then Existing(decayedS1, isComplete1)
+                 if decayedS1 = decayedS2 then Existing(decayedS1, isComplete1 && isComplete2)
                  else 
                     (* GAH. Arrays! we often do 
                            
@@ -211,35 +229,23 @@ let rec getSizeExpr (ex: exp) (env : (int * sz) list) (gs : Cil.global list) : s
                            
                        in which case our last element is a variable-length thing.
                      *)
-                    Synthetic([s1; TSArray(s2, None, [])])
+                    let sum = Synthetic([s1; TSArray(s2, None, [])]) in
+                    if isComplete2 then sum else padded sum
            | (Synthetic(l1), Existing(_, _))
                when List.length l1 >= complexity_threshold -> TooComplex
            | (Synthetic(l1), Existing(s2, _)) -> Synthetic(l1 @ [s2])
            | (Existing(_, _), Synthetic(l2))
                when List.length l2 >= complexity_threshold -> TooComplex
            | (Existing(s1, _), Synthetic(l2)) -> Synthetic(s1 :: l2)
-            (* HACK: if we have a loop that keeps adding up a size
-             * calculated by some complex expression, we want to make sure
-             * we get a fixed point in the sizeofness. *)
-           | (Synthetic(l1), Synthetic(l2)) when l1 = l2 -> Synthetic(l1)
            | (Synthetic(l1), Synthetic(l2))
                when List.length l1 + List.length l2 > complexity_threshold ->
                    TooComplex
            | (Synthetic(l1), Synthetic(l2)) -> Synthetic(l1 @ l2)
         end
-   |  BinOp(Div, e1, e2, t) -> begin
-         (* We can "divide away" sizeofness e.g. by dividing sizeof (array_of_X) / (sizeof (X)) *)
-         let maybeDecayedS1 = (maybeDecayArrayTypesig (getSizeExpr e1 env gs))
-         in 
-         let maybeDecayedS2 = (maybeDecayArrayTypesig (getSizeExpr e2 env gs))
-         in
-         match (maybeDecayedS1, maybeDecayedS2) with 
-             (Existing(decayed1, isc1), Existing(decayed2, isc2)) -> if decayed1 = decayed2 then Undet (* divided away *)
-              else (* dimensionally incompatible division -- what to do? *) Existing(decayed1, isc1)
-            | (Existing(s, isc1), Undet) -> Existing(s, isc1)
-            | _ -> Undet (* this includes the Synthetic cases*)
-         
-      end
+   |  BinOp(Div, e1, e2, t) ->
+         (* We "divide away" sizeofness, e.g. by dividing sizeof (array_of_X) / (sizeof (X)):
+            it's a count. *)
+         Undet
    |  BinOp(MinusA, e1, e2, t) -> begin
          (* Subtracting one sizeof from another is like doing offsetof,
           * IFF the sizeofness of the second expr matches a trailing field (singular, for now)
@@ -298,7 +304,7 @@ let rec getSizeExpr (ex: exp) (env : (int * sz) list) (gs : Cil.global list) : s
         (* debug_print 2 ("Hello from Lval case in getSizeExpr\n");  flush Pervasives.stderr; *)
         match lhost with 
            Var(v) -> begin
-             if v.vglob then Undet else try 
+             if v.vglob || offset <> NoOffset then Undet else try 
                let found = assoc v.vid env in 
                (* debug_print 2 ("environment tells us that vid " ^ (string_of_int v.vid) ^ " has a sizeofness\n"); *)
                found 
@@ -557,7 +563,7 @@ let rec getAllocExpr (i: instr) (maybeFun: varinfo option) (arglist: exp list) e
    - initially all labels are None
    - ... except SSAs taking the value of a sizeof operator
    - we then propagate (til a fixed point) as follows:
-   -- assignment propagates
+   -- assignment propagates, along control flow; where paths meet, only what they agree on
    -- multiplication propagates
    -- addition should create/lookup a new type, but just output a warning for now
    -- subtraction?
@@ -589,75 +595,57 @@ let sizeofnessToString sz = match sz with
   | TooComplex -> "too complex"
   | Undet -> "undet"
 
-let rec untilFixedPoint f initialValue = begin
-(* TODO: Not compute the string representation of initialValue when debug printing is off *)
-  let printEl (vnum, sz) = "(" ^ string_of_int (vnum) ^ ", " ^ (sizeofnessToString sz) ^ ") "
-  in 
-  let listAsString = "[" ^ (fold_left (^) "" (map printEl initialValue)) ^ "]"
-  in
-  debug_print 2 ("hello from untilFixedPoint with initialValue " ^ listAsString ^ "\n");
-  let newValue = f initialValue in
-  if newValue = initialValue then initialValue else untilFixedPoint f newValue
-end
-
-let rec accumulateOverStatements acc (stmts: Cil.stmt list) (gs : Cil.global list) =
-(* Our input is an environment mapping local variables to sizeofness, 
-   and a collection of statements. 
-   We propagate sizeofness from predecessor statements to successor statements, 
-   but how? 
-   We could take a completely flow-insensitive approach 
-   and simply ignore the pred/succ structure in stmts, 
-   instead just considering each instruction across all stmts. 
-   Let's try this. *)
-   let rec accumulateOverOneInstr acc i = (* debug_print 2 "hello from accumulateOverOneInstr\n"; flush Pervasives.stderr; *)
-       match i with
-         Call(_, f, args, l, _) -> acc
-       | Set((host, off), e, l, _) -> begin 
-           match host with
-            Var(v) -> if v.vglob then acc else begin
-               let szness = getSizeExpr e acc gs in
-               match szness with
-                   Undet -> acc
-                 | _ -> (
-                 debug_print 2 ("found some sizeofness in assignment to: " ^ (Pretty.sprint 80 (Pretty.dprintf  "\t%a\t" d_lval (host, off))) ^ " (vid " ^ (string_of_int v.vid) ^ ", sizeofness " ^ (sizeofnessToString szness) ^  ")\n");
-                 flush Stdlib.stderr;
-                 (v.vid, szness) :: (remove_assoc v.vid acc))
-            end
-          | Mem(e) -> acc
-         end 
-       | Asm(_, _, _, _, _, l) -> acc
-       | VarDecl(_, l) -> acc
+let updateEnvForInstr env (i: Cil.instr) (gs : Cil.global list) =
+   let forget env lv = match lv with
+       (Var(v), _) -> remove_assoc v.vid env
+     | _ -> env
    in
-   let rec accumulateOverInstrs acc instrs = 
-     (* debug_print 2 "hello from accumulateOverInstrs\n"; flush Pervasives.stderr; *)
-     match instrs with 
-            [] -> acc
-    |  i :: is -> accumulateOverInstrs (accumulateOverOneInstr acc i) is
-   in
-   let rec accumulateOneStatement acc s = 
-      (* debug_print 2 (Pretty.sprint 80
-       (Pretty.dprintf  "Hello from accumulateOneStatement\n\t%a\t\n" d_stmt s)); 
-      flush Pervasives.stderr; *)
-      match s.skind with
-        Instr(is: instr list) -> accumulateOverInstrs acc is
-   (*
-   |    Return(e : exp option, l : location) ->
-   |    Goto(s: stmt ref, l : location) ->
-   |    Break(l : location) ->
-   |    Continue (l : location) ->
-    *) 
-   |    Block(b) -> (* recurse over the block's stmts *) accumulateOverStatements acc b.bstmts gs
-   |    If (e, b1, b2, l, _) -> accumulateOverStatements (accumulateOverStatements acc b2.bstmts gs) b1.bstmts gs
-   |    Switch (e, b, ss, l, _) -> accumulateOverStatements (accumulateOverStatements acc ss gs) b.bstmts gs
-   |    Loop (b, l, _, continueLabel, breakLabel) -> accumulateOverStatements acc b.bstmts gs
-   | _ -> acc
-   in 
-   match stmts with 
-     [] -> acc
-  |  s :: ss -> accumulateOverStatements (accumulateOneStatement acc s) ss gs
+   match i with
+     Set((Var(v), NoOffset), e, _, _) when not v.vglob && not v.vaddrof && not (hasAttribute "volatile" (typeAttrs v.vtype)) -> begin
+       match getSizeExpr e env gs with
+           Undet -> remove_assoc v.vid env
+         | szness -> (
+         debug_print 2 ("found some sizeofness in assignment to: " ^ v.vname ^ " (vid " ^ (string_of_int v.vid) ^ ", sizeofness " ^ (sizeofnessToString szness) ^  ")\n");
+         flush Stdlib.stderr;
+         (v.vid, szness) :: (remove_assoc v.vid env))
+     end
+   | Call(Some(lv), _, _, _, _) -> forget env lv
+   | Asm(_, _, outs, _, _, _) -> fold_left (fun env (_, _, lv) -> forget env lv) env outs
+   | _ -> env
 
+let updateEnvForStmt env (s: Cil.stmt) (gs : Cil.global list) = match s.skind with
+     Instr(is) -> fold_left (fun env i -> updateEnvForInstr env i gs) env is
+   | _ -> env
 
-let rec propagateSizeEnv stmts (env : (int * sz) list) (gs : Cil.global list) = accumulateOverStatements env stmts gs
+let joinSizes sz1 sz2 = match (sz1, sz2) with
+     (_, _) when sz1 = sz2 -> sz1
+   | (Existing(ts1, _), Existing(ts2, _)) when ts1 = ts2 -> Existing(ts1, false)
+   | _ -> TooComplex
+
+let joinEnvs env1 env2 =
+   let find vid env = try assoc vid env with Not_found -> Undet in
+   (map (fun (vid, sz) -> (vid, joinSizes sz (find vid env2))) env1)
+   @ (map (fun (vid, sz) -> (vid, joinSizes Undet sz))
+       (filter (fun (vid, _) -> not (mem_assoc vid env1)) env2))
+
+let propagateSizeEnv (f : Cil.fundec) (gs : Cil.global list) : (int, (int * sz) list) H.t =
+   let entryEnvs = H.create 17 in
+   let changed = ref true in
+   (match f.sbody.bstmts with [] -> () | s :: _ -> H.replace entryEnvs s.sid []);
+   while !changed do
+     changed := false;
+     iter (fun s -> match H.find_opt entryEnvs s.sid with
+         None -> ()
+       | Some env ->
+           let exitEnv = updateEnvForStmt env s gs in
+           iter (fun (succ : Cil.stmt) ->
+             let old = H.find_opt entryEnvs succ.sid in
+             let joined = match old with None -> exitEnv | Some o -> joinEnvs o exitEnv in
+             if old <> Some joined then (H.replace entryEnvs succ.sid joined; changed := true)
+           ) s.succs
+     ) f.sallstmts
+   done;
+   entryEnvs
 
 class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
   inherit nopCilVisitor
@@ -666,6 +654,7 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
   val outChannel : out_channel option ref = ref None
   
   (* the mapping of local variables to their sizeofness *)
+  val entryEnvs : (int, (int * sz) list) H.t ref = ref (H.create 1)
   val sizeEnv : (int * sz) list ref = ref []
   
   (* We build a big string of all our output. *)
@@ -702,7 +691,7 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
   method vfunc (f: fundec) : fundec visitAction = 
     Cil.prepareCFG(f);
     Cil.computeCFGInfo f false; 
-    sizeEnv := untilFixedPoint (fun x -> propagateSizeEnv f.sallstmts x fl.globals) []; 
+    entryEnvs := propagateSizeEnv f fl.globals;
     (* if this is an allocation function, make it noinline -- this avoids 
      * the (rare) case where an allocation call is inlined. NOTE that -ffunction-sections
      * added by crunchcc is handling a different case, that of *out-of-line* call sites 
@@ -729,6 +718,7 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
        * The vinst needs to pull the current list out of the ref val. *)
       match outerS.skind with
           Instr(outerIs) -> (
+              sizeEnv := (try H.find !entryEnvs outerS.sid with Not_found -> []);
               instrsToLabel := []; ChangeDoChildrenPost(outerS, fun s ->
                   match s.skind with Instr(_) ->
                     (* We collected some labels. We need to split the list
@@ -774,6 +764,8 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
         | Asm(_, _, _, _, _, l) -> "(assembly) at " ^ l.file ^ ", line: " ^ (string_of_int l.line)
         | VarDecl(_, l) -> "(vardecl) at " ^ l.file ^ ", line: " ^ (string_of_int l.line)
       ) ^ "\n"); flush Stdlib.stderr);
+      let envBefore = !sizeEnv in
+      sizeEnv := updateEnvForInstr envBefore i fl.globals;
       match i with 
       Call(_, funExpr, args, l, _) -> begin
          let handleCall maybeFunvar (functionT : Cil.typ) = begin
@@ -810,15 +802,18 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
                  Sizeof T lets us terminate
                  Sizeof V also lets us terminate
                  Mul where an arg is a Sizeof lets us terminate *)
-              let res = getAllocExpr i maybeFunvar args !sizeEnv functionT fl.globals in
+              let res = getAllocExpr i maybeFunvar args envBefore functionT fl.globals in
               match res with
               | None -> SkipChildren (*this means it's not an allocation function *)
               | Some sz -> begin
                 let allocString, isComplete = match sz with
                   Existing(ts, isComplete) when isSinglyIndirectGenericPointerTypesig ts ->
-                    ("__uniqtype____EXISTS1___PTR__1", true)
+                    ("__uniqtype____EXISTS1___PTR__1", isComplete)
                 | Existing(ts, isComplete) ->
                     ((symnameFromSig ts), isComplete)
+                | Synthetic([ts1; TSArray(ts2, None, _)])
+                    when flexibleArrayElement ts1 fl.globals = Some(ts2) ->
+                    ((symnameFromSig ts1), false)
                 | Synthetic(tss) ->
                     let idl = dwarfIdlExprFromSynthetic tss (identFromString ("dumpallocs_synthetic_" ^ (trim fileAndLine)))
                     in (idl, false)
