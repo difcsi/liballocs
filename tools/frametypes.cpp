@@ -194,6 +194,37 @@ struct hash<dwarf::encap::loc_expr>
 };
 }
 
+static opt<Dwarf_Signed>
+cfa_offset_from_register(core::FrameSection& fs, int regnum,
+	const boost::icl::interval_map<Dwarf_Addr, Dwarf_Unsigned>& subp_intervals)
+{
+	map<Dwarf_Signed, Dwarf_Unsigned> bytes_by_offset;
+	opt<Dwarf_Signed> offset_at_entry;
+	for (auto i_int = subp_intervals.begin(); i_int != subp_intervals.end(); ++i_int)
+	{
+		auto i_fde = fs.find_fde_for_pc(i_int->first.lower());
+		if (i_fde == fs.fde_end()) continue;
+		auto decoded = i_fde->decode();
+		for (auto i_row = decoded.rows.begin(); i_row != decoded.rows.end(); ++i_row)
+		{
+			for (auto i_ent = i_row->second.begin(); i_ent != i_row->second.end(); ++i_ent)
+			{
+				if (i_ent->first != DW_FRAME_CFA_COL3
+					|| i_ent->second.k != core::FrameSection::register_def::REGISTER
+					|| i_ent->second.register_plus_offset_r().first != regnum) continue;
+				Dwarf_Signed offset = i_ent->second.register_plus_offset_r().second;
+				if (i_row->first.lower() == i_int->first.lower() && !offset_at_entry) offset_at_entry = offset;
+				bytes_by_offset[offset] += i_row->first.upper() - i_row->first.lower();
+			}
+		}
+	}
+	if (offset_at_entry && bytes_by_offset.size() > 1) bytes_by_offset.erase(*offset_at_entry);
+	auto i_most = std::max_element(bytes_by_offset.begin(), bytes_by_offset.end(),
+		[](const pair<const Dwarf_Signed, Dwarf_Unsigned>& x, const pair<const Dwarf_Signed, Dwarf_Unsigned>& y)
+		{ return x.second < y.second; });
+	return (i_most == bytes_by_offset.end()) ? opt<Dwarf_Signed>() : opt<Dwarf_Signed>(i_most->first);
+}
+
 int main(int argc, char **argv)
 {
 	/* We open the file named by argv[1] and dump its DWARF types. */ 
@@ -367,6 +398,20 @@ int main(int argc, char **argv)
 			}, nullptr /* FIXME: write a symbol resolver -- do we need this? can just pass 0? */
 		);
 
+		opt<unsigned> frame_base_reg;
+		auto subp_attrs = i_subp.copy_attrs();
+		auto found_frame_base = subp_attrs.find(DW_AT_frame_base);
+		if (found_frame_base != subp_attrs.end())
+		{
+			auto frame_base = found_frame_base->second.get_loclist();
+			if (frame_base.size() == 1 && frame_base.at(0).size() == 1
+				&& frame_base.at(0).at(0).lr_atom >= DW_OP_reg0 && frame_base.at(0).at(0).lr_atom <= DW_OP_reg31)
+			{ frame_base_reg = frame_base.at(0).at(0).lr_atom - DW_OP_reg0; }
+		}
+		opt<Dwarf_Signed> cfa_offset;
+		if (frame_base_reg) cfa_offset = cfa_offset_from_register(root.get_frame_section(),
+			*frame_base_reg, subp_intervals);
+
 		struct iterator_bf_skipping_types : public core::iterator_bf<>
 		{
 			typedef core::iterator_bf<> super;
@@ -426,6 +471,26 @@ int main(int argc, char **argv)
 			/* enumerate the vaddr ranges of this DIE
 			 * -- note that some DIEs will be "for all vaddrs" */
 			auto var_loclist = i_dyn->get_dynamic_location();
+			if (frame_base_reg)
+			{
+				auto var_attrs = i_bf.copy_attrs();
+				auto found_location = var_attrs.find(DW_AT_location);
+				if (found_location != var_attrs.end()) var_loclist = found_location->second.get_loclist();
+				bool uses_frame_base = false;
+				for (auto i_loc = var_loclist.begin(); i_loc != var_loclist.end(); ++i_loc)
+				{
+					for (auto i_instr = i_loc->begin(); i_instr != i_loc->end(); ++i_instr)
+					{
+						if (i_instr->lr_atom != DW_OP_fbreg
+							&& i_instr->lr_atom != DW_OP_breg0 + *frame_base_reg) continue;
+						uses_frame_base = true;
+						i_instr->lr_atom = DW_OP_fbreg;
+						if (cfa_offset) i_instr->lr_number -= *cfa_offset;
+					}
+				}
+				if (uses_frame_base && !cfa_offset) continue;
+				var_loclist = encap::absolute_loclist_to_additive_loclist(var_loclist);
+			}
 			// rewrite the loclist to use the CFA/frame_base maximally
 			// cerr << "Saw loclist " << var_loclist << endl;
 			var_loclist = encap::rewrite_loclist_in_terms_of_cfa(
