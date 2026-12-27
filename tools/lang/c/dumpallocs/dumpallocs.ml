@@ -769,20 +769,23 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
       | _ -> DoChildren
 
   (* Stops calls of different types from being merged, and records in .debugallocs which type
-   * the last call before the asm allocates. The operand keeps the asm after its call. *)
+   * the last call before the asm allocates. The operand keeps the asm after its call. For an
+   * alloca, monalloca moves it into the asm that stands for the call. *)
   method markAlloc (i: instr) allocType mightBeArrayOfThis (l: location) : instr list =
     let name = allocType ^ (if mightBeArrayOfThis then " 1" else " 0") in
     let asm template inputs = Asm([Attr("volatile", [])], [template], [], inputs, [], l) in
     let comment = asm ("/* alloc " ^ (identFromString name) ^ " */") [] in
-    let mark p = asm ("661: .pushsection .debugallocs,\"\",@progbits\n.quad 661b\n.asciz \""
+    let mark inputs = asm ("661: .pushsection .debugallocs,\"\",@progbits\n.quad 661b\n.asciz \""
         ^ (Str.global_replace (Str.regexp "[{}]") "%\\0" name) ^ "\"\n.popsection")
-        [(None, "g", Lval p)]
+        inputs
     in
+    let markPtr p = mark [(None, "g", Lval p)] in
     (if Sys.getenv_opt "CC_IS_CLANG" <> None then [comment] else []) @ (match i with
-        Call(Some((Var v, NoOffset) as p), _, _, _, _) when not v.vglob -> [i; mark p]
+        Call(_, Lval(Var({ vname = "alloca" | "__builtin_alloca"; _ }), NoOffset), _, _, _) -> [mark []; i]
+      | Call(Some((Var v, NoOffset) as p), _, _, _, _) when not v.vglob -> [i; markPtr p]
       | Call(Some lv, f, args, l, el) ->
           let p = (Var(makeTempVar !currentFunc (typeOfLval lv)), NoOffset) in
-          [Call(Some p, f, args, l, el); mark p; Set(lv, Lval p, l, el)]
+          [Call(Some p, f, args, l, el); markPtr p; Set(lv, Lval p, l, el)]
       | _ -> [i; comment])
 
   method vinst (i: instr) : instr list visitAction = 

@@ -105,6 +105,9 @@ class monAllocaExprVisitor = fun (fl: Cil.file)
   inherit nopCilVisitor
   val builtinAllocaFunVar = (match findVarDecl "__builtin_alloca" fl.globals with Some(f) -> f | None -> failwith "no __builtin_alloca in file")
 
+  (* dumpallocs' record of the type of the next alloca *)
+  val mutable typeMark = ""
+
   method vinst (i: instr) : instr list visitAction = 
     let isAllocaFun fe = match fe with
         Lval(Var(v), NoOffset) 
@@ -114,7 +117,8 @@ class monAllocaExprVisitor = fun (fl: Cil.file)
       | _ -> false
     in
     match i with 
-        Call(tgt, funExpr, [sizeArg], l, _) when isAllocaFun funExpr -> begin
+        Asm(_, [mark], [], [], [], _) when try_match mark "\\.debugallocs" -> typeMark <- mark; ChangeTo []
+      | Call(tgt, funExpr, [sizeArg], l, _) when isAllocaFun funExpr -> begin
             (* We need to
              * - ensure we have a local in the function for recording 
                  the fact that this frame does alloca
@@ -161,7 +165,7 @@ class monAllocaExprVisitor = fun (fl: Cil.file)
                            [(* template strings *)
                                 "   call "^ labelString1 ^"_%=\n\
                                 "^ labelString1 ^"_%=: \n\
-                                    pop %0\n"
+                                    pop %0\n" ^ typeMark
                            ], 
                            [(* outputs: (string option * string * lval) *)
                                 (None, "=r", (Var(callSiteVar), NoOffset))
