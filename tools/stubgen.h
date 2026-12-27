@@ -355,7 +355,8 @@ ALLOC_EVENT(post_successful_alloc)(void *allocptr, size_t modified_size, size_t 
 	if (initial_lifetime_policies) /* always statically known but we can't #ifdef here */ \
 	{ \
 		INSERT_TYPE *lti = insert_for_chunk(allocptr /* == userptr */, sizefn); \
-		if (lti) lti->common.lifetime_policies |= initial_lifetime_policies; \
+		/* Not or'd: what is there is the memory's former use's. */ \
+		if (lti) lti->common.lifetime_policies = initial_lifetime_policies; \
 		/* GitHub issue #21: make initial_lifetime_policies caller-sensitive somehow? */ \
 	} \
 } \
@@ -442,6 +443,12 @@ void ALLOC_EVENT(post_nonnull_nonzero_realloc)(void *userptr, \
 		new_allocptr, \
 		sizefn\
 	); \
+	/* The insert may have moved even if the chunk didn't: as for a new chunk. */ \
+	if (initial_lifetime_policies && new_allocptr \
+			&& (new_allocptr != userptr || sizefn(new_allocptr) != old_usable_size)) \
+	{ \
+		insert_for_chunk(new_allocptr, sizefn)->common.lifetime_policies = initial_lifetime_policies; \
+	} \
 }
 /* Now the allocator itself. */
 #define ALLOC_EVENT_ALLOCATOR_DEFS4(allocator_namefrag, index_namefrag, sizefn, do_lifetime_policies) \
