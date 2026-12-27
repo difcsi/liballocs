@@ -88,6 +88,13 @@ def cache_dir():
             sys.exit("allocs-fetch-meta: no place for the cache: neither XDG_CACHE_HOME nor HOME is an absolute path")
     return base + "/liballocs/meta-" + version
 
+def refuse_foreign(cache):
+    ours, we = os.path.dirname(cache), os.geteuid()
+    for directory, owners in (os.path.dirname(ours), (we, 0)), (ours, (we,)), (cache, (we,)):
+        with contextlib.suppress(FileNotFoundError):
+            if os.stat(directory).st_uid not in owners:
+                sys.exit("allocs-fetch-meta: the cache directory %s belongs to another user" % directory)
+
 def is_dynamic(path):
     try:
         return ".dynamic" in Binary(path).sections
@@ -121,10 +128,13 @@ def remove_leftovers(cache):
                 shutil.rmtree(cache + "/tmp/" + name, ignore_errors=True)
 
 # the rule in find_and_open_meta_libfile()
-def is_usable(meta, binary):
+def is_usable(meta, binary, in_cache):
     try:
         with open(meta, "rb") as f:
-            return os.fstat(f.fileno()).st_mtime_ns // 10**9 >= binary.mtime_ns() // 10**9
+            s = os.fstat(f.fileno())
+        if in_cache and (s.st_uid != os.geteuid() or s.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+            return False
+        return s.st_mtime_ns // 10**9 >= binary.mtime_ns() // 10**9
     except OSError:
         return False
 
@@ -383,13 +393,14 @@ def fetch(binary, cache, install, retry, background=False):
         return "skipped: no build ID"
     meta_base = os.environ.get("META_BASE", "/usr/lib/meta")
     target = by_build_id(meta_base if install else cache, binary.build_id)
-    candidates = [by_build_id(meta_base, binary.build_id), meta_base + binary.realpath + "-meta.so", target]
-    if any(is_usable(c, binary) for c in candidates):
+    candidates = [(by_build_id(meta_base, binary.build_id), False), (meta_base + binary.realpath + "-meta.so", False),
+        (target, not install)]
+    if any(is_usable(c, binary, in_cache) for c, in_cache in candidates):
         return ALREADY_THERE
     with lock(cache, binary.build_id) as held:
         if not held:
             return "skipped: another process is making it"
-        if any(is_usable(c, binary) for c in candidates):
+        if any(is_usable(c, binary, in_cache) for c, in_cache in candidates):
             return ALREADY_THERE
         log_name, marker = (by_build_id(cache, binary.build_id, suffix) for suffix in ("-meta.log", "-meta.failed"))
         failed_on = None if retry else recent_failure(marker, background)
@@ -432,6 +443,8 @@ def stop(signum, frame):
     sys.exit(128 + signum)
 
 def main():
+    # the runtime loads what we make, so others must not be able to write to it
+    os.umask(os.umask(0o077) | 0o022)
     parser = argparse.ArgumentParser(allow_abbrev=False,
         description="Make liballocs metadata for programs and the libraries they load, and keep it where the runtime finds it.",
         epilog="Debug info that is not on this machine is downloaded with debuginfod-find from the servers in $DEBUGINFOD_URLS. "
@@ -452,6 +465,8 @@ def main():
     sys.stdout.reconfigure(errors="surrogateescape")
 
     cache = cache_dir()
+    if not args.install:
+        refuse_foreign(cache)
     for d in "tmp", "locks":
         os.makedirs(cache + "/" + d, exist_ok=True)
     remove_leftovers(cache)
