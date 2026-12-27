@@ -851,14 +851,17 @@ static inline int __liballocs_walk_stack(int (*cb)(void *, void *, void *, void 
  * policies agree to delete it.
  *
  * For the moment there are two kind of policies:
- * - Explicit deallocation (by calling the deallocation function directly)
+ * - The owner's hold (policy 0, see below)
  * - Garbage collection (keep track of all pointers through write barriers) */
+
+/* Policy 0 is the owner's hold: "the owner has not let go", set on every object
+ * from its allocation. What ends it is up to the allocator (malloc: free; with a
+ * collector: its free or the collector). GC runtimes register their own policies
+ * (ids 1..3); those holds outlive the owner's free. */
+#define MANUAL_DEALLOCATION_POLICY 0
 
 /* Garbage collection policies are defined by two callback functions called on
  * reference creation and deletion */
-
-#define MANUAL_DEALLOCATION_POLICY 0
-#define C_GC_POLICY 1
 
 typedef void (*__gc_callback_t)(const void *target, const void **from);
 
