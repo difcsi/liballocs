@@ -17,8 +17,10 @@ CLIENT_MISSING = "debuginfod-find not found, install the debuginfod package"
 TOOK_TOO_LONG = "took over 30 minutes"
 SKIPPED = "skipped: "
 DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
-NEEDS_DWZ_FILE = "needs a shared dwz file, not supported yet"
-DWZ_REFUSAL = b"debug info refers to a shared dwz file, which is not supported: "
+SHARED_FILE = "shared dwz file: "
+DWZ = "dwz: "
+# exit statuses of undwz.py
+MERGED, REFUSED, NOTHING_TO_DO, SHARED_FILE_NEEDED = 0, 1, 3, 4
 HOUR = 60 * 60
 DAY = 24 * HOUR
 WEEK = 7 * DAY
@@ -96,8 +98,8 @@ class Binary:
             f.seek(offset)
             return f.read(size)
 
-    def debuglink(self):
-        offset, size = self.sections.get(".gnu_debuglink", (0, 0))
+    def link(self, section):
+        offset, size = self.sections.get(section, (0, 0))
         if offset + size > os.stat(self.realpath).st_size:
             return None
         return os.fsdecode(self.read(offset, size).split(b"\0")[0])
@@ -180,27 +182,32 @@ def is_usable(meta, binary, in_cache):
     except OSError:
         return False
 
-def debug_file_candidates(binary):
+def debug_files_by_build_id(build_id):
     roots = [d for d in os.environ.get("LIBALLOCS_DEBUG_PATH", "").split(":") if d] + [SYSTEM_DEBUG_DIR]
-    for root in roots:
-        yield by_build_id(root, binary.build_id, ".debug")
-    name = binary.debuglink()
+    return [by_build_id(root, build_id, ".debug") for root in roots]
+
+def debug_file_candidates(binary):
+    yield from debug_files_by_build_id(binary.build_id)
+    name = binary.link(".gnu_debuglink")
     if name:
         directory = os.path.dirname(binary.realpath)
         for d in directory, directory + "/.debug", SYSTEM_DEBUG_DIR + directory:
             yield d + "/" + name
 
-def find_debug_info(binary):
-    if ".debug_info" in binary.sections:
-        return binary
-    for path in debug_file_candidates(binary):
+def first_with_build_id(paths, build_id, section=None):
+    for path in paths:
         try:
             candidate = Binary(path)
         except OSError:
             continue
-        if candidate.build_id == binary.build_id and ".debug_info" in candidate.sections:
+        if candidate.build_id == build_id and (not section or section in candidate.sections):
             return candidate
     return None
+
+def find_debug_info(binary):
+    if ".debug_info" in binary.sections:
+        return binary
+    return first_with_build_id(debug_file_candidates(binary), binary.build_id, ".debug_info")
 
 # In the background, for the session that process leads: niceness counts only within a session's autogroup.
 def lower_autogroup(pid):
@@ -285,7 +292,7 @@ def client_max_time():
     own = re.match(r"\s*\+?[0-9]+", os.environ.get("DEBUGINFOD_MAXTIME", ""))
     return None if own and 0 < int(own.group()) < left else left
 
-def download(binary, work):
+def download(build_id, work, section=None):
     global dead_servers
     if not os.environ.get("DEBUGINFOD_URLS", "").strip():
         raise Failure(URLS_UNSET)
@@ -300,7 +307,7 @@ def download(binary, work):
         if max_time:
             env = dict(env, DEBUGINFOD_MAXTIME=str(max_time))
         try:
-            path, status, messages = run_client(client, binary.build_id, env, work)
+            path, status, messages = run_client(client, build_id, env, work)
             stopped = max_time and MAXTIME_REACHED in messages
         except subprocess.TimeoutExpired:
             stopped = True
@@ -310,8 +317,8 @@ def download(binary, work):
         if path:
             with contextlib.suppress(OSError):
                 debug_info = Binary(path)
-                if debug_info.build_id == binary.build_id and debug_info.sections:
-                    if ".debug_info" in debug_info.sections:
+                if debug_info.build_id == build_id and debug_info.sections:
+                    if not section or section in debug_info.sections:
                         return debug_info
                     raise Failure(SERVER_HAS_NONE)
         if re.search("^init server ", messages, re.M):
@@ -323,13 +330,52 @@ def download(binary, work):
         dead_servers = problem
     raise Failure(UNREACHABLE + problem)
 
+def find_shared_file(debug_info, is_local, build_id, work):
+    paths = debug_files_by_build_id(build_id)
+    if is_local:
+        # a server mustn't choose what we open
+        paths.insert(0, os.path.join(os.path.dirname(debug_info.realpath), debug_info.link(".gnu_debugaltlink") or ""))
+    found = first_with_build_id(paths, build_id)
+    if found:
+        return found
+    try:
+        return download(build_id, work)
+    except Failure as e:
+        raise Failure(SHARED_FILE + str(e))
+
+def run_undwz(work, *files):
+    with tempfile.TemporaryFile(dir=work) as out, tempfile.TemporaryFile(dir=work) as err:
+        try:
+            status = run_guarded([sys.executable, "-I", TOOLS + "/undwz.py"] + list(files), ENV, out, err)
+        except subprocess.TimeoutExpired:
+            raise Failure(TOOK_TOO_LONG)
+        out.seek(0)
+        err.seek(0)
+        answer, messages = out.read().decode("ascii", "replace").strip(), err.read()
+    if status in (MERGED, NOTHING_TO_DO, SHARED_FILE_NEEDED):
+        return status, answer
+    if is_disk_full(work, messages):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    last = (messages.decode("ascii", "replace").splitlines() or [""])[-1]
+    reason = re.sub("^undwz.py: ", "", last) if status == REFUSED else ""
+    raise Failure(DWZ + (re.sub("[^ -~]", "?", reason)[:200] or "undwz.py ended with status %d" % status))
+
+def without_dwz(debug_info, is_local, work):
+    """The debug info in the form it had before dwz, as far as the generators need that."""
+    merged = work + "/merged"
+    status, build_id = run_undwz(work, debug_info.realpath, merged)
+    if status == SHARED_FILE_NEEDED:
+        shared = find_shared_file(debug_info, is_local, build_id, work)
+        status, _ = run_undwz(work, debug_info.realpath, shared.realpath, merged)
+    return debug_info if status == NOTHING_TO_DO else Binary(merged)
+
 def symlink(target, path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     os.symlink(target, path)
 
-def make_metadata(binary, debug_info, work, log):
+# original is the binary, or a copy whose debug info the generators can read
+def make_metadata(binary, original, debug_info, kinds, work, log):
     env = dict(ENV)
-    kinds = KINDS
     fd = os.open(work, os.O_RDONLY)
     try:
         # make can't handle every path, so it gets one that is always harmless
@@ -337,14 +383,13 @@ def make_metadata(binary, debug_info, work, log):
         base = root + "/meta"
         name = root + "/" + binary.build_id
         stem = base + name
-        if any(s.startswith(".allocs_src") for s in binary.sections):
-            kinds += ALLOCSITE_KINDS
+        if ALLOCSITE_KINDS in kinds:
             # objdumpallocs doesn't follow symlinks, and alloctypes looks for .allocs by the binary's real path
             shutil.copyfile(binary.realpath, name)
             symlink(stem + ".allocs", base + os.path.realpath(name) + ".allocs")
         else:
-            symlink(binary.realpath, name)
-        if debug_info is not binary:
+            symlink(original.realpath, name)
+        if debug_info is not original:
             symlink(debug_info.realpath, by_build_id(root + "/debug", binary.build_id, ".debug"))
             env["LIBALLOCS_DEBUG_PATH"] = root + "/debug"
         os.mkdir(work + "/tmp")
@@ -395,11 +440,20 @@ def more_than_data(path):
     return None if STACK_HEADER.search(out.stdout) else "no GNU_STACK header, so an executable stack"
 
 def generate(binary, work, log_name):
-    debug_info = find_debug_info(binary) or download(binary, work)
+    debug_info = find_debug_info(binary)
+    is_local = debug_info is not None
+    if not is_local:
+        debug_info = download(binary.build_id, work, ".debug_info")
+    readable = without_dwz(debug_info, is_local, work)
+    original = readable if debug_info is binary else binary
+    had_dwz = readable is not debug_info
+    has_sites = any(s.startswith(".allocs_src") for s in binary.sections)
+    # alloctypes can take a type that dwz moved for another one of the same name
+    kinds = KINDS + ALLOCSITE_KINDS if has_sites and not had_dwz else KINDS
     if sys.stderr and sys.stderr.isatty():
         print("%s: making metadata, this can take minutes" % binary.path, file=sys.stderr, flush=True)
     with open(log_name, "w+b", buffering=0) as log:
-        made = make_metadata(binary, debug_info, work, log)
+        made = make_metadata(binary, original, readable, kinds, work, log)
         if made and not is_unchanged(binary):
             log.write(b"the binary was replaced meanwhile\n")
             made = None
@@ -408,12 +462,14 @@ def generate(binary, work, log_name):
             log.write(os.fsencode("the metadata has more than data in it: %s\n" % problem))
             made = None
         if made:
+            if has_sites and had_dwz:
+                print("%s: no allocation sites, because its debug info went through dwz" % binary.path, file=sys.stderr, flush=True)
             return made
         log.seek(0)
         messages = log.read()
     if is_disk_full(work, messages):
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-    raise Failure(NEEDS_DWZ_FILE if DWZ_REFUSAL in messages else GENERATOR_FAILED + log_name)
+    raise Failure(GENERATOR_FAILED + log_name)
 
 def sync(path):
     fd = os.open(path, os.O_RDONLY)
@@ -449,6 +505,8 @@ def is_unchanged(binary):
 
 # The runtime gives every marker a week, so one that lasts shorter is dated back. Those are only for the background.
 def marker_lifetime(reason):
+    if reason.startswith(SHARED_FILE):
+        reason = reason[len(SHARED_FILE):]
     if reason in (URLS_UNSET, CLIENT_MISSING, UNREACHABLE + TOOK_TOO_LONG) or reason.startswith(SKIPPED):
         return DAY
     return HOUR if reason.startswith(UNREACHABLE) else WEEK
