@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import argparse, contextlib, errno, fcntl, glob, os, re, shutil, signal, stat, subprocess, sys, tempfile
+import argparse, contextlib, errno, fcntl, glob, os, re, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
 
 TOOLS = os.path.dirname(os.path.realpath(__file__))
 KINDS = "roottypes dwarftypes frametypes extrasyms metavector syscalls"
@@ -8,6 +8,18 @@ ALLOCSITE_KINDS = " allocsites alloctypes"
 SYSTEM_DEBUG_DIR = "/usr/lib/debug"
 MADE = "made"
 ALREADY_THERE = "already there"
+GENERATOR_FAILED = "generator failed, see "
+SERVER_HAS_NONE = "server has none"
+UNREACHABLE = "could not reach server: "
+DAMAGED = "damaged file"
+URLS_UNSET = "DEBUGINFOD_URLS is not set"
+CLIENT_MISSING = "debuginfod-find not found, install the debuginfod package"
+NEEDS_DWZ_FILE = "needs a shared dwz file, not supported yet"
+DWZ_REFUSAL = b"debug info refers to a shared dwz file, which is not supported: "
+MARKER_LIFETIME = 7 * 24 * 60 * 60
+NO_CONNECTION = re.compile("Could(n't| not) (connect to server|resolve (host|proxy).*)|Timeout was reached")
+
+dead_servers = None
 
 ENV = {k: v for k, v in os.environ.items()
     if k not in ("LD_PRELOAD", "LD_AUDIT", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS")}
@@ -15,6 +27,9 @@ ENV["LC_ALL"] = "C"
 
 # Runs its arguments. Standard input is a pipe from us: when it closes, however we died, the process group is killed.
 GUARD = 'exec 3<&0 </dev/null; { read x <&3; kill -KILL 0; } & exec "$@" 3<&-'
+
+class Failure(Exception):
+    pass
 
 def error(message):
     print("allocs-fetch-meta: " + message, file=sys.stderr, flush=True)
@@ -129,11 +144,11 @@ def find_debug_info(binary):
             return candidate
     return None
 
-def run_logged(command, env, log):
+def run_guarded(command, env, stdout, stderr):
     r, w = os.pipe()
     try:
-        process = subprocess.Popen(["sh", "-c", GUARD, "sh"] + command, env=env, stdin=r, stdout=log,
-            stderr=subprocess.STDOUT, start_new_session=True)
+        process = subprocess.Popen(["sh", "-c", GUARD, "sh"] + command, env=env, stdin=r, stdout=stdout,
+            stderr=stderr, start_new_session=True)
         try:
             return process.wait()
         finally:
@@ -143,6 +158,79 @@ def run_logged(command, env, log):
     finally:
         os.close(r)
         os.close(w)
+
+def run_client(client, build_id, env, work):
+    with tempfile.TemporaryFile(dir=work) as out, tempfile.TemporaryFile(dir=work) as err:
+        status = run_guarded([client, "-v", "debuginfo", build_id], env, out, err)
+        out.seek(0)
+        err.seek(0)
+        path, messages = os.fsdecode(out.read()), os.fsdecode(err.read())
+    return path[:-1] if status == 0 else None, status, messages
+
+def lacks_file(answer, url):
+    if not re.match("Could(n't| not) open file ", answer):
+        return bool(re.search(r"returned error: 404\b", answer))
+    path = urllib.parse.unquote_to_bytes(os.fsencode(urllib.parse.urlsplit(url).path))
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        pass
+    return False
+
+# None if every server said that it has no such file
+def why_unreachable(status, messages):
+    last = (messages.splitlines() or ["exit status %d" % status])[-1]
+    if last != "Server query failed: " + os.strerror(errno.ENOENT):
+        return re.sub("^Server query failed: ", "", last)
+    started = re.findall(r"^init server (\d+) ", messages, re.M)
+    # "url N" is followed by the address when a request starts, and by a text with spaces when it fails
+    urls = dict(re.findall(r"^url (\d+) (\S+)$", messages, re.M))
+    answers = dict(re.findall(r"^url (\d+) (\S+ .*)$", messages, re.M))
+    for number, answer in answers.items():
+        if not lacks_file(answer, urls.get(number, "")):
+            return answer
+    if set(started) <= set(answers):
+        return None
+    unnumbered = re.findall(r"^server response (.*)\n(?!url \d+ \S+ )", messages, re.M) or ["no answer"]
+    return DAMAGED if unnumbered[0] == "No error" else unnumbered[0]
+
+def are_all_dead(messages):
+    started = re.findall(r"^init server (\d+) ", messages, re.M)
+    responses = re.findall(r"^server response (.*)$", messages, re.M)
+    if not all(NO_CONNECTION.fullmatch(response) for response in responses):
+        return False
+    # when $DEBUGINFOD_MAXTIME is over, the client doesn't say which servers had answered
+    return len(responses) >= len(started) > 0 or (len(set(started)) == 1 and "\nTimeout with max time=" in messages)
+
+def download(binary, work):
+    global dead_servers
+    if not os.environ.get("DEBUGINFOD_URLS", "").strip():
+        raise Failure(URLS_UNSET)
+    client = shutil.which("debuginfod-find")
+    if not client:
+        raise Failure(CLIENT_MISSING)
+    if dead_servers:
+        raise Failure(UNREACHABLE + dead_servers)
+    # if no server was asked, the result came from the client's cache, which also keeps failures
+    for env in ENV, dict(ENV, DEBUGINFOD_CACHE_PATH=work + "/debuginfod"):
+        path, status, messages = run_client(client, binary.build_id, env, work)
+        if path:
+            with contextlib.suppress(OSError):
+                debug_info = Binary(path)
+                if debug_info.build_id == binary.build_id and debug_info.sections:
+                    if ".debug_info" in debug_info.sections:
+                        return debug_info
+                    raise Failure(SERVER_HAS_NONE)
+        if re.search("^init server ", messages, re.M):
+            break
+    problem = DAMAGED if path else why_unreachable(status, messages)
+    if not problem:
+        raise Failure(SERVER_HAS_NONE)
+    if are_all_dead(messages):
+        dead_servers = problem
+    raise Failure(UNREACHABLE + problem)
 
 def symlink(target, path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -168,8 +256,8 @@ def make_metadata(binary, debug_info, work, log):
         if debug_info is not binary:
             symlink(debug_info.realpath, by_build_id(root + "/debug", binary.build_id, ".debug"))
             env["LIBALLOCS_DEBUG_PATH"] = root + "/debug"
-        status = run_logged(["make", "-f", TOOLS + "/Makefile.meta", "META_BASE=" + base, "METADATA_KINDS=" + kinds,
-            stem + "-meta.so"], env, log)
+        status = run_guarded(["make", "-f", TOOLS + "/Makefile.meta", "META_BASE=" + base, "METADATA_KINDS=" + kinds,
+            stem + "-meta.so"], env, log, subprocess.STDOUT)
         if status == 0:
             return work + "/meta" + name + "-meta.so"
         for failed in glob.glob(stem + "-*.c.err"):
@@ -212,7 +300,34 @@ def is_unchanged(binary):
     except OSError:
         return False
 
-def fetch(binary, cache, install):
+def recent_failure(marker, background):
+    try:
+        with open(marker, encoding="utf-8", errors="surrogateescape") as f:
+            failed_at, reason = os.fstat(f.fileno()).st_mtime, f.read().strip()
+    except OSError:
+        return None
+    if not 0 <= time.time() - failed_at < MARKER_LIFETIME or (reason in (URLS_UNSET, CLIENT_MISSING) and not background):
+        return None
+    return time.strftime("%Y-%m-%d", time.localtime(failed_at))
+
+def is_worth_marking(reason, background):
+    if reason in (URLS_UNSET, CLIENT_MISSING):
+        return background
+    return not reason.startswith(UNREACHABLE)
+
+def write_marker(marker, reason, work):
+    try:
+        with open(work + "/failed", "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(reason + "\n")
+        os.replace(work + "/failed", marker)
+    except OSError as e:
+        error("cannot write %s: %s" % (marker, e.strerror))
+
+def remove_marker(marker):
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(marker)
+
+def fetch(binary, cache, install, retry, background=False):
     if not binary.build_id:
         return "skipped: no build ID"
     meta_base = os.environ.get("META_BASE", "/usr/lib/meta")
@@ -225,28 +340,38 @@ def fetch(binary, cache, install):
             return "skipped: another process is making it"
         if any(is_usable(c, binary) for c in candidates):
             return ALREADY_THERE
-        debug_info = find_debug_info(binary)
-        if not debug_info:
-            return "no debug info (none found locally)"
-        log_name = by_build_id(cache, binary.build_id, "-meta.log")
-        for path in log_name, target:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-        if not os.access(os.path.dirname(target), os.W_OK):
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), os.path.dirname(target))
+        log_name, marker = (by_build_id(cache, binary.build_id, suffix) for suffix in ("-meta.log", "-meta.failed"))
+        failed_on = None if retry else recent_failure(marker, background)
+        if failed_on:
+            return "skipped: failed on %s, use --retry" % failed_on
+        for directory in os.path.dirname(log_name), os.path.dirname(target):
+            os.makedirs(directory, exist_ok=True)
+            if not os.access(directory, os.W_OK):
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), directory)
+        if retry:
+            remove_marker(marker)
         work = tempfile.mkdtemp(prefix=binary.build_id + ".", dir=cache + "/tmp")
         try:
-            with open(log_name, "wb", buffering=0) as log:
+            debug_info = find_debug_info(binary) or download(binary, work)
+            with open(log_name, "w+b", buffering=0) as log:
                 made = make_metadata(binary, debug_info, work, log)
                 if made and not is_unchanged(binary):
                     log.write(b"the binary was replaced meanwhile\n")
                     made = None
-            if not made:
-                return "generator failed, see " + log_name
+                if not made:
+                    log.seek(0)
+                    raise Failure(NEEDS_DWZ_FILE if DWZ_REFUSAL in log.read() else GENERATOR_FAILED + log_name)
             # the runtime declines metadata older than the binary, which may be dated in the future
             mtime = max(binary.mtime_ns(), os.stat(made).st_mtime_ns)
             os.utime(made, ns=(mtime, mtime))
             publish(made, target)
+            remove_marker(marker)
             return MADE
+        except Failure as e:
+            reason = str(e)
+            if is_worth_marking(reason, background) and is_unchanged(binary):
+                write_marker(marker, reason, work)
+            return reason if reason.startswith(GENERATOR_FAILED) else "no debug info (%s)" % reason
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -257,10 +382,15 @@ def stop(signum, frame):
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False,
-        description="Make liballocs metadata for programs and the libraries they load, and keep it where the runtime finds it.")
+        description="Make liballocs metadata for programs and the libraries they load, and keep it where the runtime finds it.",
+        epilog="Debug info that is not on this machine is downloaded with debuginfod-find from the servers in $DEBUGINFOD_URLS. "
+            "$LIBALLOCS_DEBUG_PATH lists more directories (separated by colons) to search before that. "
+            "The user's cache is $XDG_CACHE_HOME/liballocs (default ~/.cache/liballocs).")
     parser.add_argument("--only", action="store_true", help="only the binaries named, not their libraries")
     parser.add_argument("--install", action="store_true",
         help="put the metadata in $META_BASE (default /usr/lib/meta), not the user's cache")
+    parser.add_argument("--retry", action="store_true",
+        help="also try binaries that failed in the last 7 days, which are otherwise skipped")
     parser.add_argument("binaries", metavar="BINARY", nargs="+")
     args = parser.parse_args()
 
@@ -290,7 +420,7 @@ def main():
                 continue
             seen.add(binary.file_id)
             try:
-                outcome = fetch(binary, cache, args.install)
+                outcome = fetch(binary, cache, args.install, args.retry)
             except OSError as e:
                 error("%s: %s" % (path, describe(e)))
                 failed = True
