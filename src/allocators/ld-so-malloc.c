@@ -311,11 +311,61 @@ void __ld_so_malloc_allocator_init(void)
 
 	done_init = 1;
 }
+static int walk_allocations(struct alloc_tree_pos *pos, walk_alloc_cb_t *cb, void *arg,
+	void *begin, void *end)
+{
+	struct big_allocation *b = BOU_BIGALLOC(pos->bigalloc_or_uniqtype);
+	struct
+	{
+		struct linear_malloc_rec rec;
+		struct insert ins;
+		unsigned idx;
+	} batch[WALK_BATCH];
+	unsigned n;
+	do
+	{
+		n = 0;
+		__liballocs_lock();
+		struct linear_malloc_index_instance *info = (__liballocs_pos_is_live(pos)
+			&& b->suballocator == &__ld_so_malloc_allocator) ? b->suballocator_private : NULL;
+		if (!info) { __liballocs_unlock(); return 0; }
+		/* The records are for all arenas. */
+		for (unsigned i = 0; i < info->nrecs_used && n < WALK_BATCH; ++i)
+		{
+			struct linear_malloc_rec rec = info->recs[i];
+			if (!rec.addr || (uintptr_t) rec.addr < (uintptr_t) begin
+				|| (uintptr_t) rec.addr >= (uintptr_t) end) continue;
+			batch[n].rec = rec;
+			batch[n].ins = *insert_for_chunk_and_caller_usable_size(rec.addr,
+				rec.caller_requested_size + rec.padding_to_caller_usable_size);
+			batch[n++].idx = i;
+		}
+		__liballocs_unlock();
+		for (unsigned i = 0; i < n; ++i)
+		{
+			struct insert *ins = &batch[i].ins;
+			struct alloc_tree_link link = {
+				.container = { pos->base, pos->bigalloc_or_uniqtype },
+				.containee_coord = 1 + batch[i].idx,
+				.containee_end = (char*) batch[i].rec.addr + batch[i].rec.caller_requested_size
+			};
+			int ret = cb(NULL, batch[i].rec.addr,
+				INSERT_IS_WITH_TYPE(ins) ? UNIQTYPE_UNSHIFT_FROM_INSERT(ins->with_type.uniqtype_shifted) : NULL,
+				INSERT_IS_WITH_TYPE(ins) ? NULL : (void*) (uintptr_t) ins->initial.alloc_site,
+				&link, arg);
+			if (ret) return ret;
+		}
+		if (n) begin = (char*) batch[n-1].rec.addr + 1;
+	} while (n == WALK_BATCH);
+	return 0;
+}
+
 struct allocator __ld_so_malloc_allocator = {
 	.name = "ld.so malloc allocator",
 	.get_info = get_info,
 	.is_cacheable = 1,
 	.ensure_big = ensure_big,
 	.set_type = set_type,
-	.free = NULL
+	.free = NULL,
+	.walk_allocations = walk_allocations
 };
