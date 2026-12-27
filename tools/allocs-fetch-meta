@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import argparse, contextlib, errno, fcntl, glob, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
+import argparse, contextlib, errno, fcntl, glob, io, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
 
 TOOLS = os.path.dirname(os.path.realpath(__file__))
 KINDS = "roottypes dwarftypes frametypes extrasyms metavector syscalls"
@@ -14,11 +14,17 @@ UNREACHABLE = "could not reach server: "
 DAMAGED = "damaged file"
 URLS_UNSET = "DEBUGINFOD_URLS is not set"
 CLIENT_MISSING = "debuginfod-find not found, install the debuginfod package"
+TOOK_TOO_LONG = "took over 30 minutes"
 SKIPPED = "skipped: "
 DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
 NEEDS_DWZ_FILE = "needs a shared dwz file, not supported yet"
 DWZ_REFUSAL = b"debug info refers to a shared dwz file, which is not supported: "
-MARKER_LIFETIME = 7 * 24 * 60 * 60
+HOUR = 60 * 60
+DAY = 24 * HOUR
+WEEK = 7 * DAY
+TIME_LIMIT = 30 * 60
+CLIENT_GRACE = 20
+MAXTIME_REACHED = "\nTimeout with max time="
 NO_CONNECTION = re.compile("Could(n't| not) (connect to server|resolve (host|proxy).*)|Timeout was reached")
 
 # In readelf's output: what metadata has no use for, because it is just data
@@ -37,6 +43,8 @@ OTHER_LIBRARY = re.compile(r"\(NEEDED\)(?!.*\[libc\.so\.6\]$)", re.M)
 STACK_HEADER = re.compile(r"^ +GNU_STACK ", re.M)
 
 dead_servers = None
+time_limit = None
+deadline = None
 
 ENV = {k: v for k, v in os.environ.items()
     if k not in ("LD_PRELOAD", "LD_AUDIT", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS")}
@@ -47,6 +55,13 @@ GUARD = 'exec 3<&0 </dev/null; { read x <&3; kill -KILL 0; } & exec "$@" 3<&-'
 
 class Failure(Exception):
     pass
+
+class LossyFile(io.FileIO):
+    def write(self, data):
+        try:
+            return super().write(data)
+        except OSError:
+            return len(data)
 
 def error(message):
     print("allocs-fetch-meta: " + message, file=sys.stderr, flush=True)
@@ -187,13 +202,13 @@ def find_debug_info(binary):
             return candidate
     return None
 
-def run_guarded(command, env, stdout, stderr):
+def run_guarded(command, env, stdout, stderr, grace=0):
     r, w = os.pipe()
     try:
         process = subprocess.Popen(["sh", "-c", GUARD, "sh"] + command, env=env, stdin=r, stdout=stdout,
             stderr=stderr, start_new_session=True)
         try:
-            return process.wait()
+            return process.wait(None if deadline is None else deadline + grace - time.monotonic())
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
@@ -204,7 +219,7 @@ def run_guarded(command, env, stdout, stderr):
 
 def run_client(client, build_id, env, work):
     with tempfile.TemporaryFile(dir=work) as out, tempfile.TemporaryFile(dir=work) as err:
-        status = run_guarded([client, "-v", "debuginfo", build_id], env, out, err)
+        status = run_guarded([client, "-v", "debuginfo", build_id], env, out, err, CLIENT_GRACE)
         out.seek(0)
         err.seek(0)
         path, messages = os.fsdecode(out.read()), os.fsdecode(err.read())
@@ -229,10 +244,10 @@ def why_unreachable(status, messages):
         return re.sub("^Server query failed: ", "", last)
     started = re.findall(r"^init server (\d+) ", messages, re.M)
     # "url N" is followed by the address when a request starts, and by a text with spaces when it fails
-    urls = dict(re.findall(r"^url (\d+) (\S+)$", messages, re.M))
+    urls = dict(re.findall(r"^url (\d+) ([^ \n]+)$", messages, re.M))
     answers = dict(re.findall(r"^url (\d+) (\S+ .*)$", messages, re.M))
     for number, answer in answers.items():
-        if not lacks_file(answer, urls.get(number, "")):
+        if number not in urls or not lacks_file(answer, urls[number]):
             return answer
     if set(started) <= set(answers):
         return None
@@ -245,7 +260,15 @@ def are_all_dead(messages):
     if not all(NO_CONNECTION.fullmatch(response) for response in responses):
         return False
     # when $DEBUGINFOD_MAXTIME is over, the client doesn't say which servers had answered
-    return len(responses) >= len(started) > 0 or (len(set(started)) == 1 and "\nTimeout with max time=" in messages)
+    return len(responses) >= len(started) > 0 or (len(set(started)) == 1 and MAXTIME_REACHED in messages)
+
+# The client removes its partial file only if it stops by itself. None if there is no limit, or the user's own is lower.
+def client_max_time():
+    if deadline is None:
+        return None
+    left = max(1, int(deadline - time.monotonic()))
+    own = re.match(r"\s*\+?[0-9]+", os.environ.get("DEBUGINFOD_MAXTIME", ""))
+    return None if own and 0 < int(own.group()) < left else left
 
 def download(binary, work):
     global dead_servers
@@ -258,7 +281,17 @@ def download(binary, work):
         raise Failure(UNREACHABLE + dead_servers)
     # if no server was asked, the result came from the client's cache, which also keeps failures
     for env in ENV, dict(ENV, DEBUGINFOD_CACHE_PATH=work + "/debuginfod"):
-        path, status, messages = run_client(client, binary.build_id, env, work)
+        max_time = client_max_time()
+        if max_time:
+            env = dict(env, DEBUGINFOD_MAXTIME=str(max_time))
+        try:
+            path, status, messages = run_client(client, binary.build_id, env, work)
+            stopped = max_time and MAXTIME_REACHED in messages
+        except subprocess.TimeoutExpired:
+            stopped = True
+        if stopped:
+            dead_servers = TOOK_TOO_LONG + " for another binary"
+            raise Failure(UNREACHABLE + TOOK_TOO_LONG)
         if path:
             with contextlib.suppress(OSError):
                 debug_info = Binary(path)
@@ -299,6 +332,8 @@ def make_metadata(binary, debug_info, work, log):
         if debug_info is not binary:
             symlink(debug_info.realpath, by_build_id(root + "/debug", binary.build_id, ".debug"))
             env["LIBALLOCS_DEBUG_PATH"] = root + "/debug"
+        os.mkdir(work + "/tmp")
+        env["TMPDIR"] = root + "/tmp"
         status = run_guarded(["make", "-f", TOOLS + "/Makefile.meta", "META_BASE=" + base, "METADATA_KINDS=" + kinds,
             stem + "-meta.so"], env, log, subprocess.STDOUT)
         made = work + "/meta" + name + "-meta.so"
@@ -309,6 +344,8 @@ def make_metadata(binary, debug_info, work, log):
                 stdout=log, stderr=log)
         log.write(b"make: exit status %d, no metadata\n" % status)
         return None
+    except subprocess.TimeoutExpired:
+        raise Failure(TOOK_TOO_LONG)
     finally:
         os.close(fd)
 
@@ -395,8 +432,11 @@ def is_unchanged(binary):
     except OSError:
         return False
 
-def is_short_lived(reason):
-    return reason in (URLS_UNSET, CLIENT_MISSING) or reason.startswith(SKIPPED)
+# The runtime gives every marker a week, so one that lasts shorter is dated back. Those are only for the background.
+def marker_lifetime(reason):
+    if reason in (URLS_UNSET, CLIENT_MISSING, UNREACHABLE + TOOK_TOO_LONG) or reason.startswith(SKIPPED):
+        return DAY
+    return HOUR if reason.startswith(UNREACHABLE) else WEEK
 
 def make_directory(path, for_all=False):
     umask = os.umask(0o022)
@@ -415,19 +455,22 @@ def recent_failure(marker, background):
             failed_at, reason = os.fstat(f.fileno()).st_mtime, f.read().strip()
     except OSError:
         return None
-    if not 0 <= time.time() - failed_at < MARKER_LIFETIME or (is_short_lived(reason) and not background):
+    if not 0 <= time.time() - failed_at < WEEK or (marker_lifetime(reason) < WEEK and not background):
         return None
-    return time.strftime("%Y-%m-%d", time.localtime(failed_at))
+    return time.strftime("%Y-%m-%d", time.localtime(failed_at + WEEK - marker_lifetime(reason)))
 
 def is_worth_marking(reason, background):
-    if is_short_lived(reason):
-        return background
-    return not reason.startswith(UNREACHABLE)
+    return background or marker_lifetime(reason) == WEEK
 
 def write_marker(marker, reason, work):
     try:
+        # the disk may be full
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work, exist_ok=True)
         with open(work + "/failed", "w", encoding="utf-8", errors="surrogateescape") as f:
             f.write(reason + "\n")
+        failed_at = time.time() - WEEK + marker_lifetime(reason)
+        os.utime(work + "/failed", (failed_at, failed_at))
         os.replace(work + "/failed", marker)
     except OSError as e:
         error("cannot write %s: %s" % (marker, e.strerror))
@@ -436,7 +479,10 @@ def remove_marker(marker):
     with contextlib.suppress(FileNotFoundError):
         os.unlink(marker)
 
-def fetch(binary, cache, install, retry, background=False):
+def fetch(binary, cache, install, retry, background):
+    global deadline
+    if time_limit:
+        deadline = time.monotonic() + time_limit
     if not binary.build_id:
         return "skipped: no build ID"
     meta_base = os.environ.get("META_BASE", "/usr/lib/meta")
@@ -481,7 +527,7 @@ def fetch(binary, cache, install, retry, background=False):
             reason = str(e)
             if is_worth_marking(reason, background) and is_unchanged(binary):
                 write_marker(marker, reason, work)
-            return reason if reason.startswith((GENERATOR_FAILED, SKIPPED)) else "no debug info (%s)" % reason
+            return reason if reason.startswith((GENERATOR_FAILED, TOOK_TOO_LONG, SKIPPED)) else "no debug info (%s)" % reason
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -490,7 +536,25 @@ def stop(signum, frame):
         signal.signal(s, signal.SIG_IGN)
     sys.exit(128 + signum)
 
+def background_time_limit():
+    try:
+        seconds = float(os.environ.get("LIBALLOCS_FETCH_META_TIMEOUT", ""))
+    except ValueError:
+        return TIME_LIMIT
+    return seconds if 0 < seconds < float("inf") else TIME_LIMIT
+
+def become_worker(cache):
+    # never closed: the lock is held until the process ends
+    fd = os.open(cache + "/worker.lock", os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    log = io.BufferedWriter(LossyFile(cache + "/worker.log", "w"))
+    sys.stdout = sys.stderr = io.TextIOWrapper(log, errors="surrogateescape", line_buffering=True)
+
 def main():
+    global time_limit
     # the runtime loads what we make, so others must not be able to write to it
     os.umask(os.umask(0o077) | 0o022)
     parser = argparse.ArgumentParser(allow_abbrev=False,
@@ -503,8 +567,15 @@ def main():
         help="put the metadata in $META_BASE (default /usr/lib/meta), not the user's cache")
     parser.add_argument("--retry", action="store_true",
         help="also try binaries that failed in the last 7 days, which are otherwise skipped")
+    parser.add_argument("--background", action="store_true",
+        help="for the runtime: run unless another such run is busy, with all output in worker.log in the user's cache")
     parser.add_argument("binaries", metavar="BINARY", nargs="+")
     args = parser.parse_args()
+    if args.background:
+        if args.retry or args.install:
+            parser.error("--background doesn't go with --retry or --install")
+        time_limit = background_time_limit()
+        sys.stdout = sys.stderr = open(os.devnull, "w")
 
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     for s in signal.SIGINT, signal.SIGTERM, signal.SIGHUP:
@@ -517,6 +588,8 @@ def main():
     for d in "tmp", "locks":
         os.makedirs(cache + "/" + d, exist_ok=True)
     refuse_controlled_by_others(cache, made=True)
+    if args.background:
+        become_worker(cache)
     remove_leftovers(cache)
 
     failed = False
@@ -534,7 +607,7 @@ def main():
                 continue
             seen.add(binary.file_id)
             try:
-                outcome = fetch(binary, cache, args.install, args.retry)
+                outcome = fetch(binary, cache, args.install, args.retry, args.background)
             except OSError as e:
                 error("%s: %s" % (path, describe(e)))
                 failed = True
