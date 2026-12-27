@@ -46,6 +46,10 @@ def check():
     expect("whatreallyis n[1].w", r"double\[4\]\n")
     # inside a union: every member that covers the address
     expect("whereisat (char*)u + 1", r"#0  \+1 in \.i/\.f\n#1  \+1 in \[0\]  num\n#2  \+1 in malloc chunk, .*\n" + TOP)
+    gdb.execute("set var __liballocs_lock_depth = 1")
+    expect("whereis glob[4]", r"this thread stopped while holding a liballocs lock, so a query could hang; "
+        r"let it run on first\n")
+    gdb.execute("set var __liballocs_lock_depth = 0")
     expect("whereisat (void*)0", r"liballocs has no answer: .+\n")
     expect("whereisat freed", r"liballocs(' answer .* doesn't contain| has no answer: ).+\n")
     expect("whereis 1+1", r"'1\+1' has no address; use whereisat with a pointer\n")

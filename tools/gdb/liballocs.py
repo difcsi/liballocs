@@ -72,6 +72,32 @@ def call(name, *args):
     return symbol(name)(*args)
 
 
+def holds_lock():
+    try:
+        return int(symbol("__liballocs_lock_depth")) != 0
+    except (gdb.error, gdb.GdbError): # an older liballocs, or no thread-local storage yet
+        return False
+
+
+def check_locks():
+    """Refuse a query that could wait forever for a lock."""
+    if holds_lock():
+        raise gdb.GdbError("this thread stopped while holding a liballocs lock, so a query could hang; "
+            "let it run on first")
+    if gdb.parameter("scheduler-locking") != "on":
+        return # the other threads run during the query, and let go
+    thread, frame = gdb.selected_thread(), gdb.selected_frame()
+    try:
+        for t in gdb.selected_inferior().threads():
+            t.switch()
+            if holds_lock():
+                raise gdb.GdbError("thread %d holds a liballocs lock and scheduler-locking is on, "
+                    "so a query could hang" % t.num)
+    finally:
+        thread.switch()
+        frame.select()
+
+
 # types
 
 def is_array(t):
@@ -396,6 +422,7 @@ class Query(gdb.Command):
         if not arg:
             raise gdb.GdbError("%s needs an argument; see help %s" % (self.name, self.name))
         library()
+        check_locks()
         self.answer(*self.parse(self.name, arg))
 
 
