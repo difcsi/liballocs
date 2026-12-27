@@ -638,12 +638,14 @@ void __static_file_allocator_notify_unload(const char *copied_filename)
 		assert(copied_filename);
 		/* For all big allocations, if we're the allocator and the filename matches, 
 		 * delete them. */
+		__liballocs_lock();
 		for (struct big_allocation *b = &big_allocations[0]; b != &big_allocations[NBIGALLOCS]; ++b)
 		{
 			if (BIGALLOC_IN_USE(b) && b->allocated_by == &__static_file_allocator)
 			{
 				struct allocs_file_metadata *afm = (struct allocs_file_metadata *) b->allocator_private;
-				if (0 == strcmp(copied_filename, afm->m.filename))
+				/* It has none yet if another thread is loading it. */
+				if (afm && 0 == strcmp(copied_filename, afm->m.filename))
 				{
 					/* Keep the meta-object: chunks still point to its uniqtypes. */
 					/* It's a match, so delete. FIXME: don't match by name (fragile);
@@ -654,6 +656,7 @@ void __static_file_allocator_notify_unload(const char *copied_filename)
 				}
 			}
 		}
+		__liballocs_unlock();
 	}
 }
 void __wrap___runt_files_notify_unload(const char *copied_filename)
