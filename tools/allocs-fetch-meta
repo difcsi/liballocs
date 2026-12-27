@@ -361,6 +361,17 @@ def is_unchanged(binary):
 def is_short_lived(reason):
     return reason in (URLS_UNSET, CLIENT_MISSING) or reason.startswith(SKIPPED)
 
+def make_directory(path, for_all=False):
+    umask = os.umask(0o022)
+    try:
+        if not for_all:
+            os.umask(umask)
+        os.makedirs(path, exist_ok=True)
+    finally:
+        os.umask(umask)
+    if not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+
 def recent_failure(marker, background):
     try:
         with open(marker, encoding="utf-8", errors="surrogateescape") as f:
@@ -406,10 +417,8 @@ def fetch(binary, cache, install, retry, background=False):
         failed_on = None if retry else recent_failure(marker, background)
         if failed_on:
             return "skipped: failed on %s, use --retry" % failed_on
-        for directory in os.path.dirname(log_name), os.path.dirname(target):
-            os.makedirs(directory, exist_ok=True)
-            if not os.access(directory, os.W_OK):
-                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), directory)
+        make_directory(os.path.dirname(log_name))
+        make_directory(os.path.dirname(target), for_all=install)
         if retry:
             remove_marker(marker)
         work = tempfile.mkdtemp(prefix=binary.build_id + ".", dir=cache + "/tmp")
@@ -426,6 +435,8 @@ def fetch(binary, cache, install, retry, background=False):
             # the runtime declines metadata older than the binary, which may be dated in the future
             mtime = max(binary.mtime_ns(), os.stat(made).st_mtime_ns)
             os.utime(made, ns=(mtime, mtime))
+            if install:
+                os.chmod(made, 0o755 if os.stat(made).st_mode & stat.S_IXUSR else 0o644)
             publish(made, target)
             remove_marker(marker)
             return MADE
