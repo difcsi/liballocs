@@ -3,7 +3,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [ master ]
+    branches: [ master, 'review-base/**' ]
 
 
 # On the self-hosted runner on er-colo-inf01, in its liballocs-ci image (Ubuntu 24.04 with the build
