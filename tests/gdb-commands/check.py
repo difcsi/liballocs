@@ -36,6 +36,12 @@ def check():
     expect("whereisat (void*)0", r"liballocs has no answer: .+\n")
     expect("whereisat freed", r"liballocs(' answer .* doesn't contain| has no answer: ).+\n")
     expect("whereis 1+1", r"'1\+1' has no address; use whereisat with a pointer\n")
+
+    for f in "plain", "withalloca":
+        gdb.execute("continue")
+        gdb.execute("up")
+        expect("whyis loc.w[1]", "local of %s, called at %s\n" % (f, at(f + "(")))
+        expect("show backtrace past-main", r".* is off\.\n") # restored
     gdb.execute("kill")
 
     gdb.execute("unset exec-wrapper")

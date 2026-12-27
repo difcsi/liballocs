@@ -175,6 +175,33 @@ def leaf(addr):
     return found
 
 
+def frame_level(addr):
+    """The stack frame of this thread that contains addr, or None. liballocs
+    can't walk the stack from a function called by gdb: it stops at gdb's frame."""
+    f = gdb.newest_frame()
+    if addr < int(f.read_register("sp")):
+        return None
+    frames = []
+    past_main = gdb.parameter("backtrace past-main")
+    gdb.execute("set backtrace past-main on")
+    try:
+        while f:
+            if f.type() != gdb.INLINE_FRAME: # those are parts of the next one
+                frames.append((f.pc(), int(f.read_register("sp")), f.name()))
+            f = f.older()
+    finally:
+        gdb.execute("set backtrace past-main " + ("on" if past_main else "off"))
+    for (pc, _, name), (caller_pc, caller_sp, _) in zip(frames, frames[1:]):
+        found = call("__liballocs_pc_to_frame_uniqtype", pc)
+        if not found["u"]:
+            continue
+        l = Level(caller_sp - int(found["o"]), int(found["u"]["pos_maxoff"]), "frame",
+            "frame of " + (name or "0x%x" % pc), found["u"], caller_pc)
+        if l.contains(addr):
+            return l
+    return None
+
+
 def inside(level, addr, size):
     """The parts of level that contain [addr, addr + size), outermost first."""
     parts, begin, t = [], level.begin, level.type
@@ -194,7 +221,7 @@ def inside(level, addr, size):
 
 def levels(addr, size):
     """Everything that contains [addr, addr + size), innermost first."""
-    whole = leaf(addr)
+    whole = frame_level(addr) or leaf(addr)
     return inside(whole, addr, size)[::-1] + [whole]
 
 
@@ -213,8 +240,10 @@ def whatreallyis(addr, size):
 
 
 def whyis(addr, size):
-    l = leaf(addr)
-    if l.desc.startswith("symbol "):
+    l = frame_level(addr) or leaf(addr)
+    if l.kind == "frame":
+        print("local of %s, called at %s" % (l.desc[len("frame of "):], code(l.site)))
+    elif l.desc.startswith("symbol "):
         print("%s, defined in %s" % (l.desc, gdb.solib_name(addr) or gdb.current_progspace().filename))
     elif l.site:
         print("%s allocated at %s" % (l.desc, code(l.site)))

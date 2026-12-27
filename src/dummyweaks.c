@@ -132,6 +132,11 @@ struct allocator * __liballocs_get_leaf_allocator(void *obj)
 	return NULL;
 }
 struct allocator *alloc_get_allocator(void *obj) __attribute__((alias("__liballocs_get_leaf_allocator")));
+struct frame_uniqtype_and_offset { struct uniqtype *u; unsigned o; };
+struct frame_uniqtype_and_offset __liballocs_pc_to_frame_uniqtype(const void *pc)
+{
+	return (struct frame_uniqtype_and_offset) { NULL, 0 };
+}
 //struct allocator * __liballocs_leaf_allocator_for(const void *obj,
 //	struct big_allocation **out_bigalloc)
 //{
