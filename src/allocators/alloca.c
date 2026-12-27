@@ -56,17 +56,31 @@ liballocs_err_t __alloca_get_info(void *obj, struct big_allocation *b,
 	void *base;
 	size_t caller_usable_size;
 	size_t alloc_usable_chunksize = 0;
+	liballocs_err_t err = NULL;
 	assert(b);
+	/* Another thread's frame may have gone since b was looked up. While we hold
+	 * the lock, which comes before the arena's, it can't. */
+	__liballocs_lock();
+	if (!BIGALLOC_IN_USE(b) || (char*) obj < (char*) b->begin || (char*) obj >= (char*) b->end
+		|| (b->suballocator != &__alloca_allocator && b->allocated_by != &__alloca_allocator))
+	{
+		__liballocs_unlock();
+		++__liballocs_aborted_unindexed_alloca;
+		return &__liballocs_err_unindexed_alloca_object;
+	}
 	struct arena_bitmap_info *info = b->suballocator_private;
 	// if we haven't allocated a bitmap, there's nothing there
 	assert(info);
 	if (!info || NULL == (heap_info = lookup_object_info(
 		alloca_arena_for_userptr(obj, b),
 		obj, &base, &alloc_usable_chunksize, NULL, usable_size))
-		|| (char*) obj >= (char*) base + alloc_usable_chunksize)
+		|| (char*) obj >= (char*) base + alloc_usable_chunksize
+		|| alloc_usable_chunksize > (char*) b->end - (char*) base)
 	{
+		__liballocs_unlock();
 		/* No chunk, or only the nearest one below, which ends before obj.
-		 * So obj is in the rest of the frame, e.g. a local. */
+		 * So obj is in the rest of the frame, e.g. a local. Or a thread that is
+		 * exiting has overwritten the chunk. */
 		return __stackframe_allocator.get_info(obj, b, out_type, out_base, out_size, out_site);
 	}
 	assert(base);
@@ -74,10 +88,10 @@ liballocs_err_t __alloca_get_info(void *obj, struct big_allocation *b,
 	assert(heap_info);
 	if (out_base) *out_base = base;
 	if (out_size) *out_size = caller_usable_size;
-	if (out_type || out_site) return extract_and_output_alloc_site_and_type(
+	if (out_type || out_site) err = extract_and_output_alloc_site_and_type(
 		heap_info, out_type, (void**) out_site);
-	// no error
-	return NULL;
+	__liballocs_unlock();
+	return err;
 }
 
 struct allocator __alloca_allocator = {
@@ -89,6 +103,7 @@ static void ensure_arena_covers_addr(struct big_allocation *arena, void *addr);
 
 void __liballocs_unindex_stack_objects_counted_by(unsigned long *bytes_counter, void *frame_addr)
 {
+	__liballocs_lock();
 	struct big_allocation *b = __lookup_bigalloc_under_pageindex(bytes_counter,
 		&__stackframe_allocator, NULL);
 	void *sp;
@@ -148,6 +163,7 @@ out:
 	 * The chunks, and the frame itself, begin below frame_addr. */
 	__liballocs_uncache_all(sp, (char*) frame_addr - (char*) sp);
 	if (b) __liballocs_delete_bigalloc_at(bytes_counter, &__stackframe_allocator);
+	__liballocs_unlock();
 }
 
 static void realloc_bitmap_prepend(struct arena_bitmap_info *info,
@@ -266,6 +282,7 @@ void __alloca_allocator_notify(void *new_userchunkaddr,
 	// than the actual post-alloca rsp. Not sure why. But can use the chunk addr
 	// as our stack lower bound.
 	//assert((char*) new_userchunkaddr >= (char*) sp_at_caller);
+	__liballocs_lock();
 	struct big_allocation *b = __stackframe_allocator_find_or_create_bigalloc(
 		frame_counter, caller, /*sp_at_caller*/ new_userchunkaddr, bp_at_caller);
 	assert(b);
@@ -284,6 +301,7 @@ void __alloca_allocator_notify(void *new_userchunkaddr,
 	__generic_malloc_index_insert(&__alloca_allocator, 
 		arena_info_for_userptr(&__alloca_allocator, new_userchunkaddr),
 		new_userchunkaddr, requested_size, caller, usable_size);
+	__liballocs_unlock();
 	
 #undef __liballocs_get_alloc_base /* inlcache HACKaround */
 	assert(__liballocs_get_alloc_base(new_userchunkaddr));
