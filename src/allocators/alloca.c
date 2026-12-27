@@ -69,8 +69,7 @@ liballocs_err_t __alloca_get_info(void *obj, struct big_allocation *b,
 		return &__liballocs_err_unindexed_alloca_object;
 	}
 	assert(base);
-	caller_usable_size = caller_usable_size_for_chunk_and_usable_size(base,
-		alloc_usable_chunksize);
+	caller_usable_size = alloc_usable_chunksize; /* already excludes the insert */
 	assert(heap_info);
 	if (out_base) *out_base = base;
 	if (out_size) *out_size = caller_usable_size;
