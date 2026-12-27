@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <link.h>
 #include "relf.h"
+#include "raw-syscalls-defs.h"
 #define CURRENT_ALLOC_VARS_QUALIFIERS static /* we run before TLS is working! see comment below*/
 #define CURRENT_ALLOC_VARS_QUALIFIERS_POST
 #include "donald.h"
@@ -418,6 +419,55 @@ static struct linear_malloc_index_instance *ensure_arena_info_for_userptr(
 {
 	return arena_info_for_userptr(a, userptr);
 }
+static struct linear_malloc_rec *linear_malloc_rec_for_chunk(void *allocptr)
+{
+	if (linear_malloc->nrecs_used == 0) return NULL;
+#define proj(r) ((uintptr_t)(r)->addr)
+	struct linear_malloc_rec *found = bsearch_leq_generic(struct linear_malloc_rec,
+		(uintptr_t) allocptr,
+		linear_malloc->recs,
+		linear_malloc->nrecs_used,
+		proj);
+#undef proj
+	return (found && found->addr == allocptr) ? found : NULL;
+}
+/* The ld.so may have set up its own TLS by now, so don't let musl's mmap() set errno. */
+static _Bool grow_linear_malloc_index(void)
+{
+	size_t old_size = linear_malloc->nrecs * sizeof (struct linear_malloc_rec);
+	struct linear_malloc_rec *old_recs = linear_malloc->recs;
+	struct linear_malloc_rec *new_recs = raw_mmap(NULL, 2 * old_size,
+		PROT_READ|PROT_WRITE, MAP_ANONYMOUS|MAP_PRIVATE, -1, 0);
+	if ((uintptr_t) new_recs >= (uintptr_t) -4095)
+	{
+		static _Bool warned;
+		if (!warned) write_string("allocsld: no memory to index more of the ld.so's malloc chunks, "
+			"so queries will not find them; try raising ulimit -v\n");
+		warned = 1;
+		return 0;
+	}
+	memcpy(new_recs, old_recs, old_size);
+	linear_malloc->recs = new_recs;
+	linear_malloc->nrecs *= 2;
+	if ((uintptr_t) old_recs - (uintptr_t) linear_malloc >= 4096) raw_munmap(old_recs, old_size);
+	return 1;
+}
+static void add_linear_malloc_rec(struct linear_malloc_rec rec)
+{
+	struct linear_malloc_rec *existing = linear_malloc_rec_for_chunk(rec.addr);
+	if (existing) { *existing = rec; return; }
+	if (linear_malloc->nrecs_used == linear_malloc->nrecs && !grow_linear_malloc_index()) return;
+	linear_malloc->recs[linear_malloc->nrecs_used++] = rec;
+
+	if (linear_malloc->nrecs_used > 1 &&
+			(uintptr_t) linear_malloc->recs[linear_malloc->nrecs_used - 1].addr <
+			(uintptr_t) linear_malloc->recs[linear_malloc->nrecs_used - 2].addr)
+	{
+		qsort(linear_malloc->recs,
+			linear_malloc->nrecs_used, sizeof (struct linear_malloc_rec),
+			compare_linear_mallocs);
+	}
+}
 static void linear_malloc_index_insert(
 	struct allocator *a,
 	struct linear_malloc_index_instance *ignored,
@@ -435,29 +485,19 @@ static void linear_malloc_index_insert(
 	struct insert *insert = insert_for_chunk_and_caller_usable_size(allocptr,
 		real_caller_usable_size);
 	insert->initial.alloc_site = (uintptr_t) caller;
-	linear_malloc->recs[linear_malloc->nrecs_used++] = (struct linear_malloc_rec) {
+	add_linear_malloc_rec((struct linear_malloc_rec) {
 		.addr = allocptr,
 		.caller_requested_size = caller_requested_size,
 		.padding_to_caller_usable_size = real_caller_usable_size - caller_requested_size
-	};
-	
-	if (linear_malloc->nrecs_used > 1 &&
-			(uintptr_t) linear_malloc->recs[linear_malloc->nrecs_used - 1].addr <
-			(uintptr_t) linear_malloc->recs[linear_malloc->nrecs_used - 2].addr)
-	{
-		qsort(linear_malloc->recs,
-			linear_malloc->nrecs_used, sizeof (struct linear_malloc_rec),
-			compare_linear_mallocs);
-	}
+	});
 }
 static void linear_malloc_index_delete(struct allocator *a,
 	struct linear_malloc_index_instance *ignored,
 	void *userptr,
 	sizefn_t *sizefn)
 {
-	struct linear_malloc_rec *found = find_linear_malloc_rec(userptr,
-		linear_malloc->recs,
-		MAX_LINEAR_MALLOCS, linear_malloc->nrecs_used);
+	struct linear_malloc_rec *found = linear_malloc_rec_for_chunk(userptr);
+	if (!found) return;
 	found->addr = 0;
 	qsort(linear_malloc->recs,
 			linear_malloc->nrecs_used, sizeof (struct linear_malloc_rec),
@@ -481,6 +521,8 @@ static void linear_malloc_index_reinsert_after_resize(
 	size_t requested_size,
 	const void *caller, void *new_allocptr, sizefn_t *sizefn)
 {
+	if (!new_allocptr) return;
+	if (new_allocptr != userptr) linear_malloc_index_delete(a, oldinfo, userptr, sizefn);
 	linear_malloc_index_insert(a, oldinfo, new_allocptr, requested_size, caller, sizefn);
 }
 static inline
@@ -508,6 +550,21 @@ void __notify_free(void *arg) {}
 #include "stubgen.h"
 ALLOC_EVENT_INDEXING_DEFS4(__ld_so_malloc, linear_malloc, ld_so_malloc_usable_size, __default_initial_lifetime_policies)
 
+/* The realloc hook adds space for a trailer twice if ptr is null, and
+ * otherwise gives us the requested size only if __current_allocsz is set. */
+static void *detour_realloc(void *ptr, size_t size)
+{
+	const void *caller = __builtin_return_address(0);
+	if (!ptr) return __ld_so_hook_malloc(size, caller);
+	struct linear_malloc_rec *found = linear_malloc_rec_for_chunk(ptr);
+	struct linear_malloc_rec old = found ? *found : (struct linear_malloc_rec) { 0 };
+	__current_allocsz = size;
+	void *ret = __ld_so_hook_realloc(ptr, size, caller);
+	__current_allocsz = 0;
+	/* The hook deleted the record, but a chunk that could not be resized is still there. */
+	if (!ret && size != 0 && old.addr) add_linear_malloc_rec(old);
+	return ret;
+}
 
 static
 _Bool instr_cb(ElfW(Sym) *sym, unsigned char *dynstr,
@@ -531,7 +588,8 @@ static void patch_ld_so_malloc(void *trampoline_buf, void *trampoline_buf_limit)
 	// (where? simply a constant string in the meta-DSO perhaps?...)
 #define entry(stem) { "__minimal_" #stem, allocsld_detour_ ## stem, &orig_ ## stem }
 	struct ld_so_malloc_func funcs[] = {
-		entry(malloc), entry(calloc), entry(realloc), entry(free), { NULL }
+		entry(malloc), entry(calloc), { "__minimal_realloc", detour_realloc, &orig_realloc },
+		entry(free), { NULL }
 	};
 #undef entry
 	orig_malloc_usable_size = ld_so_malloc_usable_size;
