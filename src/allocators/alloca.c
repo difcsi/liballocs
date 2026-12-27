@@ -91,17 +91,17 @@ void __liballocs_unindex_stack_objects_counted_by(unsigned long *bytes_counter, 
 {
 	struct big_allocation *b = __lookup_bigalloc_under_pageindex(bytes_counter,
 		&__stackframe_allocator, NULL);
-	if (*bytes_counter == 0) goto out;
-	if (!b) abort();
-	
-	/* Starting at the stack pointer, we look for indexed chunks and 
-	 * keep unindexing until we have unindexed exactly *bytes_counter bytes. */
 	void *sp;
 	#ifdef UNW_TARGET_X86
 		__asm__ ("movl %%esp, %0\n" :"=r"(sp));
 	#else // assume X86_64 for now
 		__asm__("movq %%rsp, %0\n" : "=r"(sp));
 	#endif
+	if (*bytes_counter == 0) goto out;
+	if (!b) abort();
+	
+	/* Starting at the stack pointer, we look for indexed chunks and 
+	 * keep unindexing until we have unindexed exactly *bytes_counter bytes. */
 	ensure_arena_covers_addr(b, sp);
 
 	struct arena_bitmap_info *info = b->suballocator_private;
@@ -144,8 +144,9 @@ void __liballocs_unindex_stack_objects_counted_by(unsigned long *bytes_counter, 
 		}
 	}
 out:
-	/* FIXME: be more discriminating in what cache we zap -- only ours or children */
-	__liballocs_uncache_all(frame_addr, total_to_unindex);
+	/* FIXME: be more discriminating in what cache we zap -- only ours or children.
+	 * The chunks, and the frame itself, begin below frame_addr. */
+	__liballocs_uncache_all(sp, (char*) frame_addr - (char*) sp);
 	if (b) __liballocs_delete_bigalloc_at(bytes_counter, &__stackframe_allocator);
 }
 
