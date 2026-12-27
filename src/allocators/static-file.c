@@ -636,8 +636,8 @@ void __static_file_allocator_notify_unload(const char *copied_filename)
 	if (initialized)
 	{
 		assert(copied_filename);
-		/* For all big allocations, if we're the allocator and the filename matches, 
-		 * delete them. */
+		/* The munmap in dlclose has deleted the file's bigalloc, or else cut it off its
+		 * parent. Then we can't look it up, nor delete it, but can release its site IDs. */
 		__liballocs_lock();
 		for (struct big_allocation *b = &big_allocations[0]; b != &big_allocations[NBIGALLOCS]; ++b)
 		{
@@ -645,14 +645,12 @@ void __static_file_allocator_notify_unload(const char *copied_filename)
 			{
 				struct allocs_file_metadata *afm = (struct allocs_file_metadata *) b->allocator_private;
 				/* It has none yet if another thread is loading it. */
-				if (afm && 0 == strcmp(copied_filename, afm->m.filename))
+				if (afm && 0 == strcmp(copied_filename, afm->m.filename)
+					/* If we can look it up, another thread has loaded the file again. */
+					&& b != __lookup_bigalloc_from_root(b->begin, &__static_file_allocator, NULL))
 				{
 					/* Keep the meta-object: chunks still point to its uniqtypes. */
-					/* It's a match, so delete. FIXME: don't match by name (fragile);
-					 * load addr is better */
-					deinit_allocsites_info(afm); // the delete fails if a munmap cut the region off its parent
-					__liballocs_delete_bigalloc_at(b->begin, &__static_file_allocator);
-					// this will call the callback free_func we installed in the bigalloc
+					deinit_allocsites_info(afm);
 				}
 			}
 		}
