@@ -74,6 +74,7 @@ extern char execfile_name[4096];
 extern const char *meta_base;
 extern unsigned meta_base_len;
 const char *ensure_meta_base(void) __attribute__((visibility("hidden")));
+const char *meta_user_cache_dir(void) __attribute__((visibility("hidden")));
 
 char *realpath_quick(const char *arg);
 /* No thread-local buffer for this: our TLS has to fit in static TLS, and

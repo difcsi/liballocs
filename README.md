@@ -250,6 +250,22 @@ metadata for your C library binary. (This is slow because libdwarf calls
     $ make -f "$LIBALLOCS"/tools/Makefile.meta \
       /usr/lib/meta$( readlink -f /lib/x86_64-linux-gnu/libc.so.6 )-meta.so
 
+To get metadata for a program you didn't build yourself, and for all the
+libraries it loads, there is a command that does it in one go.
+
+    $ "$LIBALLOCS"/tools/allocs-fetch-meta /usr/bin/xz
+
+It takes the debugging information from the binary itself, from debug
+files on your machine, or failing that from the debuginfod servers listed
+in `DEBUGINFOD_URLS` (for this you need `debuginfod-find`). The metadata
+goes in `~/.cache/liballocs`, or in `$XDG_CACHE_HOME/liballocs` if that is
+set, and the run-time finds it there. With `--install` it goes in
+`$META_BASE` (by default `/usr/lib/meta`) instead, and with `--retry` the
+command also tries binaries it would skip because they failed in the last
+week. Debugging information usually doesn't say what type a heap
+allocation has, so for that you still need the source code, or to build
+with `allocscc`.
+
 If you've got this far, you may as well run the tests.
 
     $ cd liballocs/tests
