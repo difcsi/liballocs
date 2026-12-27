@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import argparse, contextlib, errno, fcntl, glob, os, re, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
+import argparse, contextlib, errno, fcntl, glob, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
 
 TOOLS = os.path.dirname(os.path.realpath(__file__))
 KINDS = "roottypes dwarftypes frametypes extrasyms metavector syscalls"
@@ -14,6 +14,8 @@ UNREACHABLE = "could not reach server: "
 DAMAGED = "damaged file"
 URLS_UNSET = "DEBUGINFOD_URLS is not set"
 CLIENT_MISSING = "debuginfod-find not found, install the debuginfod package"
+SKIPPED = "skipped: "
+DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
 NEEDS_DWZ_FILE = "needs a shared dwz file, not supported yet"
 DWZ_REFUSAL = b"debug info refers to a shared dwz file, which is not supported: "
 MARKER_LIFETIME = 7 * 24 * 60 * 60
@@ -258,15 +260,48 @@ def make_metadata(binary, debug_info, work, log):
             env["LIBALLOCS_DEBUG_PATH"] = root + "/debug"
         status = run_guarded(["make", "-f", TOOLS + "/Makefile.meta", "META_BASE=" + base, "METADATA_KINDS=" + kinds,
             stem + "-meta.so"], env, log, subprocess.STDOUT)
-        if status == 0:
-            return work + "/meta" + name + "-meta.so"
+        made = work + "/meta" + name + "-meta.so"
+        if status == 0 and os.path.exists(made):
+            return made
         for failed in glob.glob(stem + "-*.c.err"):
             subprocess.run(["gzip", "-dc", failed[:-len("err")] + "log.gz"], env=ENV, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=log)
-        log.write(b"make: exit status %d\n" % status)
+        log.write(b"make: exit status %d, no metadata\n" % status)
         return None
     finally:
         os.close(fd)
+
+def missing_tool():
+    compiler = shlex.split(os.environ.get("META_CC") or os.environ.get("CC") or "cc")
+    for tool in "make", next((word for word in compiler if "=" not in word), "cc"):
+        if not shutil.which(tool):
+            return tool
+    return None
+
+def is_disk_full(work, log):
+    if any(os.strerror(e).encode() in log for e in DISK_FULL):
+        return True
+    try:
+        with tempfile.TemporaryFile(dir=work, buffering=0) as f:
+            f.write(bytes(1 << 20))
+    except OSError as e:
+        return e.errno in DISK_FULL
+    return False
+
+def generate(binary, work, log_name):
+    debug_info = find_debug_info(binary) or download(binary, work)
+    with open(log_name, "w+b", buffering=0) as log:
+        made = make_metadata(binary, debug_info, work, log)
+        if made and not is_unchanged(binary):
+            log.write(b"the binary was replaced meanwhile\n")
+            made = None
+        if made:
+            return made
+        log.seek(0)
+        messages = log.read()
+    if is_disk_full(work, messages):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    raise Failure(NEEDS_DWZ_FILE if DWZ_REFUSAL in messages else GENERATOR_FAILED + log_name)
 
 def sync(path):
     fd = os.open(path, os.O_RDONLY)
@@ -300,18 +335,21 @@ def is_unchanged(binary):
     except OSError:
         return False
 
+def is_short_lived(reason):
+    return reason in (URLS_UNSET, CLIENT_MISSING) or reason.startswith(SKIPPED)
+
 def recent_failure(marker, background):
     try:
         with open(marker, encoding="utf-8", errors="surrogateescape") as f:
             failed_at, reason = os.fstat(f.fileno()).st_mtime, f.read().strip()
     except OSError:
         return None
-    if not 0 <= time.time() - failed_at < MARKER_LIFETIME or (reason in (URLS_UNSET, CLIENT_MISSING) and not background):
+    if not 0 <= time.time() - failed_at < MARKER_LIFETIME or (is_short_lived(reason) and not background):
         return None
     return time.strftime("%Y-%m-%d", time.localtime(failed_at))
 
 def is_worth_marking(reason, background):
-    if reason in (URLS_UNSET, CLIENT_MISSING):
+    if is_short_lived(reason):
         return background
     return not reason.startswith(UNREACHABLE)
 
@@ -352,15 +390,15 @@ def fetch(binary, cache, install, retry, background=False):
             remove_marker(marker)
         work = tempfile.mkdtemp(prefix=binary.build_id + ".", dir=cache + "/tmp")
         try:
-            debug_info = find_debug_info(binary) or download(binary, work)
-            with open(log_name, "w+b", buffering=0) as log:
-                made = make_metadata(binary, debug_info, work, log)
-                if made and not is_unchanged(binary):
-                    log.write(b"the binary was replaced meanwhile\n")
-                    made = None
-                if not made:
-                    log.seek(0)
-                    raise Failure(NEEDS_DWZ_FILE if DWZ_REFUSAL in log.read() else GENERATOR_FAILED + log_name)
+            tool = missing_tool()
+            if tool:
+                raise Failure(SKIPPED + tool + " not found")
+            try:
+                made = generate(binary, work, log_name)
+            except OSError as e:
+                if e.errno not in DISK_FULL:
+                    raise
+                raise Failure(SKIPPED + "no space left in " + cache)
             # the runtime declines metadata older than the binary, which may be dated in the future
             mtime = max(binary.mtime_ns(), os.stat(made).st_mtime_ns)
             os.utime(made, ns=(mtime, mtime))
@@ -371,7 +409,7 @@ def fetch(binary, cache, install, retry, background=False):
             reason = str(e)
             if is_worth_marking(reason, background) and is_unchanged(binary):
                 write_marker(marker, reason, work)
-            return reason if reason.startswith(GENERATOR_FAILED) else "no debug info (%s)" % reason
+            return reason if reason.startswith((GENERATOR_FAILED, SKIPPED)) else "no debug info (%s)" % reason
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
