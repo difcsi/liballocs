@@ -46,13 +46,23 @@ static int find_cb(struct big_allocation *maybe_the_allocation,
 		{
 			if ((char*) obj >= (char*) w->addr && (char*) obj < (char*) w->addr + w->nbytes) ++w->nelems;
 		}
-		else if (obj == w->addr && w->big == (maybe_the_allocation
-				&& maybe_the_allocation->allocated_by == &__default_lib_malloc_allocator))
+		else if (obj == w->addr && (w->big ? (maybe_the_allocation
+				&& maybe_the_allocation->allocated_by == &__default_lib_malloc_allocator)
+				: !maybe_the_allocation))
 		{
 			++w->n;
 			w->t = t;
 		}
 	}
+	return 0;
+}
+
+static int count_within_cb(struct big_allocation *maybe_the_allocation,
+	void *obj, struct uniqtype *t, const void *allocsite,
+	struct alloc_tree_link *link, void *arg)
+{
+	struct want *w = arg;
+	if ((char*) obj >= (char*) w->addr && (char*) obj < (char*) w->addr + w->nbytes) ++w->n;
 	return 0;
 }
 
@@ -78,6 +88,15 @@ int main(void)
 	assert(0 == __liballocs_walk_allocations(&pos, order_cb, &s, NULL, NULL));
 	assert(s.n_wanted == 1);
 
+	/* the symbols in a section, but not again if we resume its segment from inside it */
+	struct alloc_tree_pos sec_pos = { sec->begin, (uintptr_t) sec };
+	struct want within = { sec->begin, .nbytes = (char*) sec->end - (char*) sec->begin };
+	assert(0 == __liballocs_walk_allocations(&sec_pos, count_within_cb, &within, NULL, NULL));
+	assert(within.n > 0);
+	within.n = 0;
+	assert(0 == __liballocs_walk_allocations(&pos, count_within_cb, &within, (char*) sec->begin + 1, NULL));
+	assert(within.n == 0);
+
 	/* a region that is no longer there */
 	struct alloc_tree_pos stale = { (char*) seg->begin + 1, (uintptr_t) seg };
 	s = (struct order_state) { .wanted = sec };
@@ -96,6 +115,7 @@ int main(void)
 		{ small[2], .nbytes = 12 * sizeof (int) },
 		{ big, .big = 1, .nbytes = 50000 * sizeof (int) },
 		{ freed },
+		{ in_data, .nbytes = sizeof in_data },
 		{ NULL }
 	};
 	assert(0 == __liballocs_walk_allocations_df(&top, find_cb, w));
@@ -109,6 +129,9 @@ int main(void)
 	assert(w[3].t);
 	assert(w[3].nelems == 50000);
 	assert(w[4].n == 0);
+	assert(w[5].n == 1);
+	assert(w[5].t);
+	assert(w[5].nelems == 4);
 
 	return 0;
 }
