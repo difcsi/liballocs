@@ -79,10 +79,13 @@ struct allocsites_vectors_by_base_id_entry
 {
 	allocsite_id_t start_id;
 	allocsite_id_t count;
-	uintptr_t file_base_addr;
+	uintptr_t file_base_addr; /* or ALLOCSITES_NOT_LOADED */
 	struct allocsite_entry *ptr;
+	char build_id[20]; /* as in struct file_metadata: zeroed if there is none */
 };
-#define ALLOCSITES_INDEX_SIZE 256 /* i.e. up to 256 objects with allocsite metadata */
+#define ALLOCSITES_NOT_LOADED ((uintptr_t) 1) /* load addresses are page-aligned */
+#define ALLOCSITES_INDEX_SIZE 256 /* i.e. up to 256 objects with allocsite metadata, unloaded ones included */
+#define ALLOCSITES_MAX_IDS 0x7fff /* struct insert has 15 bits for an ID, and all ones means unknown */
 extern struct allocsites_vectors_by_base_id_entry
 allocsites_vectors_by_base_id[ALLOCSITES_INDEX_SIZE] __attribute__((visibility("hidden")));
 extern unsigned short
@@ -90,5 +93,7 @@ allocsites_id_entry_slot_next_free __attribute__((visibility("hidden")));
 
 void
 init_allocsites_info(struct allocs_file_metadata *file) __attribute__((visibility("hidden")));
+void
+deinit_allocsites_info(struct allocs_file_metadata *file) __attribute__((visibility("hidden")));
 
 #endif
