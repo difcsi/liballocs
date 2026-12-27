@@ -17,6 +17,7 @@
 #include <srk31/ordinal.hpp>
 #include <fileno.hpp>
 
+#include "stickyroot.hpp"
 #include "allocsites-info.hpp"
 
 using std::cin;
@@ -70,8 +71,8 @@ int main(int argc, char **argv)
 	string seen_objname = allocsites.begin()->objname;
 	auto p_objfile = std::unique_ptr<std::ifstream>(new std::ifstream(seen_objname));
 	if (!*p_objfile) { cerr << "Could not open "<< seen_objname << std::endl; return 1; }
-	unique_ptr<root_die> p_root = std::unique_ptr<root_die>(new root_die(fileno(*p_objfile)));
-	assert(p_root);
+	std::shared_ptr<sticky_root_die> p_root = sticky_root_die::create(fileno(*p_objfile));
+	if (!p_root) { cerr << "Error opening file" << std::endl; return 1; }
 
 	/* rewrite the allocsites we were passed */
 	vector<iterator_df<type_die>> types_created
