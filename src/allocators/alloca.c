@@ -62,11 +62,12 @@ liballocs_err_t __alloca_get_info(void *obj, struct big_allocation *b,
 	assert(info);
 	if (!info || NULL == (heap_info = lookup_object_info(
 		alloca_arena_for_userptr(obj, b),
-		obj, &base, &alloc_usable_chunksize, NULL, usable_size)))
+		obj, &base, &alloc_usable_chunksize, NULL, usable_size))
+		|| (char*) obj >= (char*) base + alloc_usable_chunksize)
 	{
-		/* For an unindexed chunk, we don't know the base, so we don't know anything. */
-		++__liballocs_aborted_unindexed_alloca;
-		return &__liballocs_err_unindexed_alloca_object;
+		/* No chunk, or only the nearest one below, which ends before obj.
+		 * So obj is in the rest of the frame, e.g. a local. */
+		return __stackframe_allocator.get_info(obj, b, out_type, out_base, out_size, out_site);
 	}
 	assert(base);
 	caller_usable_size = alloc_usable_chunksize; /* already excludes the insert */
