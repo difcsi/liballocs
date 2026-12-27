@@ -9,9 +9,20 @@ struct __liballocs_memrange_cache /* __thread */ __liballocs_ool_cache = {
 	.next_victim = 1
 };
 
+static inline _Bool should_uncache(unsigned i, const void *allocptr, unsigned long size)
+{
+	return (char*) __liballocs_ool_cache.entries[i].obj_base >= (char*) allocptr
+		&& (char*) __liballocs_ool_cache.entries[i].obj_base < (char*) allocptr + size;
+}
+
 /* FIXME: rewrite these */
 void __liballocs_uncache_all(const void *allocptr, unsigned long size)
 {
+	/* Look before locking. Ignore validity: a hit in another thread unsets it for a moment. */
+	_Bool found = 0;
+	for (unsigned i = 1; i < __liballocs_ool_cache.size_plus_one; ++i) found |= should_uncache(i, allocptr, size);
+	if (!found) return;
+	__liballocs_lock();
 	assert((__liballocs_check_cache_sanity(&__liballocs_ool_cache), 1));
 	for (unsigned i = 1; i < __liballocs_ool_cache.size_plus_one; ++i)
 	{
@@ -19,8 +30,7 @@ void __liballocs_uncache_all(const void *allocptr, unsigned long size)
 		{
 			assert((__liballocs_check_cache_sanity(&__liballocs_ool_cache), 1));
 			/* Uncache any object beginning anywhere within the passed-in range. */
-			if ((char*) __liballocs_ool_cache.entries[i].obj_base >= (char*) allocptr
-					 && (char*) __liballocs_ool_cache.entries[i].obj_base < (char*) allocptr + size)
+			if (should_uncache(i, allocptr, size))
 			{
 				// unset validity and make this the next victim
 				__liballocs_cache_unlink(&__liballocs_ool_cache, i);
@@ -30,4 +40,5 @@ void __liballocs_uncache_all(const void *allocptr, unsigned long size)
 		}
 	}
 	assert((__liballocs_check_cache_sanity(&__liballocs_ool_cache), 1));
+	__liballocs_unlock();
 }
