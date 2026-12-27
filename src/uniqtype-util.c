@@ -11,6 +11,47 @@
 #include "liballocs.h"
 #include "liballocs_private.h"
 
+struct name
+{
+	char *text;
+	size_t len;
+	size_t size;
+	char small[256];
+};
+
+static void
+free_name(struct name *n)
+{
+	if (n->text != n->small) __private_free(n->text);
+}
+
+#define NAME(n) struct name n __attribute__((cleanup(free_name))) = \
+	{ .text = n.small, .size = sizeof n.small }
+
+static void
+append_to_name(struct name *n, const char *fmt, ...)
+{
+	while (1)
+	{
+		va_list ap;
+		va_start(ap, fmt);
+		size_t added = vsnprintf(n->text + n->len, n->size - n->len, fmt, ap);
+		va_end(ap);
+		if (added < n->size - n->len)
+		{
+			n->len += added;
+			return;
+		}
+		size_t bigger = 2 * (n->len + added + 1);
+		char *text = __private_malloc(bigger);
+		if (!text) abort();
+		memcpy(text, n->text, n->len);
+		free_name(n);
+		n->text = text;
+		n->size = bigger;
+	}
+}
+
 static struct uniqtype *
 get_type_from_symname(const char *precise_uniqtype_name)
 {
@@ -32,24 +73,24 @@ static
 struct uniqtype *
 get_or_create_array_type(struct uniqtype *element_t, unsigned array_len)
 {
-	char precise_uniqtype_name[4096];
+	NAME(precise_uniqtype_name);
 	const char *element_name = UNIQTYPE_NAME(element_t); /* gets "simple", not symbol, name */
 	if (array_len == UNIQTYPE_ARRAY_LENGTH_UNBOUNDED)
 	{
-		snprintf(precise_uniqtype_name, sizeof precise_uniqtype_name,
+		append_to_name(&precise_uniqtype_name,
 				"__uniqtype____ARR_%s",
 				element_name);
 	}
 	else
 	{
-		snprintf(precise_uniqtype_name, sizeof precise_uniqtype_name,
+		append_to_name(&precise_uniqtype_name,
 				"__uniqtype____ARR%d_%s",
 				array_len,
 				element_name);
 	}
 	/* FIXME: compute hash code. Should be an easy case. */
 
-	struct uniqtype *found = get_type_from_symname(precise_uniqtype_name);
+	struct uniqtype *found = get_type_from_symname(precise_uniqtype_name.text);
 	if (found) return found;
 
 	/* Create it and memoise using libdlbind. */
@@ -76,7 +117,7 @@ get_or_create_array_type(struct uniqtype *element_t, unsigned array_len)
 		}
 	};
 	void *old_base = (void*) ((struct link_map *) __liballocs_rt_uniqtypes_obj)->l_addr;
-	void *reloaded = dlbind(__liballocs_rt_uniqtypes_obj, precise_uniqtype_name,
+	void *reloaded = dlbind(__liballocs_rt_uniqtypes_obj, precise_uniqtype_name.text,
 		allocated, sz, STT_OBJECT);
 	assert(reloaded);
 
@@ -107,13 +148,12 @@ __liballocs_get_or_create_flexible_array_type(struct uniqtype *element_t)
 	if (element_t->pos_maxoff == 0) return NULL;
 	if (element_t->pos_maxoff == UNIQTYPE_POS_MAXOFF_UNBOUNDED) return NULL;
 
-	char precise_uniqtype_name[4096];
+	NAME(precise_uniqtype_name);
 	const char *element_name = UNIQTYPE_NAME(element_t); /* gets "simple", not symbol, name */
-	snprintf(precise_uniqtype_name, sizeof precise_uniqtype_name,
-			"__uniqtype____ARR_%s", element_name);
+	append_to_name(&precise_uniqtype_name, "__uniqtype____ARR_%s", element_name);
 	/* FIXME: compute hash code. */
 
-	struct uniqtype *found = get_type_from_symname(precise_uniqtype_name);
+	struct uniqtype *found = get_type_from_symname(precise_uniqtype_name.text);
 	if (found) return found;
 
 	/* Create it and memoise using libdlbind. */
@@ -138,7 +178,7 @@ __liballocs_get_or_create_flexible_array_type(struct uniqtype *element_t)
 		}
 	};
 	void *old_base = (void*) ((struct link_map *) __liballocs_rt_uniqtypes_obj)->l_addr;
-	void *reloaded = dlbind(__liballocs_rt_uniqtypes_obj, precise_uniqtype_name,
+	void *reloaded = dlbind(__liballocs_rt_uniqtypes_obj, precise_uniqtype_name.text,
 		allocated, sz, STT_OBJECT);
 	assert(reloaded);
 
@@ -150,13 +190,12 @@ __liballocs_get_or_create_address_type(const struct uniqtype *pointee_t)
 {
 	assert(pointee_t);
 
-	char precise_uniqtype_name[4096];
+	NAME(precise_uniqtype_name);
 	const char *pointee_name = UNIQTYPE_NAME(pointee_t); /* gets "simple", not symbol, name */
-	snprintf(precise_uniqtype_name, sizeof precise_uniqtype_name,
-			"__uniqtype____PTR_%s", pointee_name);
+	append_to_name(&precise_uniqtype_name, "__uniqtype____PTR_%s", pointee_name);
 	/* FIXME: compute hash code. Should be an easy case. */
 
-	struct uniqtype *found = get_type_from_symname(precise_uniqtype_name);
+	struct uniqtype *found = get_type_from_symname(precise_uniqtype_name.text);
 	if (found) return found;
 
 	int indir_level;
@@ -194,7 +233,7 @@ __liballocs_get_or_create_address_type(const struct uniqtype *pointee_t)
 		.un = { t: { .ptr = (struct uniqtype *) ultimate_pointee_t } }
 	};
 	void *old_base = (void*) ((struct link_map *) __liballocs_rt_uniqtypes_obj)->l_addr;
-	void *reloaded = dlbind(__liballocs_rt_uniqtypes_obj, precise_uniqtype_name,
+	void *reloaded = dlbind(__liballocs_rt_uniqtypes_obj, precise_uniqtype_name.text,
 		allocated, sz, STT_OBJECT);
 	assert(reloaded);
 
@@ -207,23 +246,17 @@ __liballocs_get_or_create_subprogram_type(struct uniqtype *return_type, unsigned
 	assert(return_type);
 	assert(narg == 0 || arg_types);
 
-	char precise_uniqtype_name[4096];
-	memcpy(precise_uniqtype_name, "__uniqtype____FUN_FROM_", sizeof "__uniqtype____FUN_FROM_");
-	unsigned uniqtype_name_pos = sizeof "__uniqtype____FUN_FROM_" - 1;
+	NAME(precise_uniqtype_name);
+	append_to_name(&precise_uniqtype_name, "__uniqtype____FUN_FROM_");
 	for (unsigned i = 0; i < narg; ++i)
 	{
-		char *uniqtype_arg_name = precise_uniqtype_name + uniqtype_name_pos;
-		unsigned bufsz = sizeof precise_uniqtype_name - uniqtype_name_pos;
-		uniqtype_name_pos += snprintf(uniqtype_arg_name, bufsz, "__ARG%d_%s", i, UNIQTYPE_NAME(arg_types[i]));
+		append_to_name(&precise_uniqtype_name, "__ARG%d_%s", i, UNIQTYPE_NAME(arg_types[i]));
 	}
-
-	char *uniqtype_ret_name = precise_uniqtype_name + uniqtype_name_pos;
-	unsigned bufsz = sizeof precise_uniqtype_name - uniqtype_name_pos;
-	snprintf(uniqtype_ret_name, bufsz, "__FUN_TO_%s", UNIQTYPE_NAME(return_type));
+	append_to_name(&precise_uniqtype_name, "__FUN_TO_%s", UNIQTYPE_NAME(return_type));
 
 	/* FIXME: compute hash code. */
 
-	struct uniqtype *found = get_type_from_symname(precise_uniqtype_name);
+	struct uniqtype *found = get_type_from_symname(precise_uniqtype_name.text);
 	if (found) return found;
 
 	/* Create it and memoise using libdlbind. */
@@ -261,7 +294,7 @@ __liballocs_get_or_create_subprogram_type(struct uniqtype *return_type, unsigned
 		};
 	}
 	void *old_base = (void*) ((struct link_map *) __liballocs_rt_uniqtypes_obj)->l_addr;
-	void *reloaded = dlbind(__liballocs_rt_uniqtypes_obj, precise_uniqtype_name,
+	void *reloaded = dlbind(__liballocs_rt_uniqtypes_obj, precise_uniqtype_name.text,
 		allocated, sz, STT_OBJECT);
 	assert(reloaded);
 
@@ -305,9 +338,8 @@ __liballocs_get_or_create_union_type(unsigned n, /* struct uniqtype *first_memb_
 	if (n == 0) return NULL;
 	va_list ap;
 	va_start(ap, n);
-#define UNION_NAME_MAXLEN 4096
-	char union_raw_name[UNION_NAME_MAXLEN] = { '\0' };
-	unsigned cur_len = 0;
+	NAME(union_uniqtype_name);
+	append_to_name(&union_uniqtype_name, "__uniqtype____SYNTHUNION_");
 	struct uniqtype *membs[n]; // ooh, C99 variable-length array...
 	unsigned n_left = n;
 	unsigned max_len = 0;
@@ -317,22 +349,15 @@ __liballocs_get_or_create_union_type(unsigned n, /* struct uniqtype *first_memb_
 		assert(memb_t);
 		assert(memb_t->pos_maxoff > 0);
 		assert(memb_t->pos_maxoff != UNIQTYPE_POS_MAXOFF_UNBOUNDED);
-		const char *memb_name = NAME_FOR_UNIQTYPE(memb_t);
 		membs[n - n_left] = memb_t;
-		unsigned len = strlen(memb_name);
-		if (cur_len + len >= UNION_NAME_MAXLEN) return NULL;
-		strcat(union_raw_name, memb_name);
+		append_to_name(&union_uniqtype_name, "%s", NAME_FOR_UNIQTYPE(memb_t));
 		if (memb_t->pos_maxoff > max_len) max_len = memb_t->pos_maxoff;
 		--n_left;
 	}
-	char union_uniqtype_name[UNION_NAME_MAXLEN + sizeof "__uniqtype____SYNTHUNION_"] = { '\0' };
-	strcat(union_uniqtype_name, "__uniqtype____SYNTHUNION_");
-	strcat(union_uniqtype_name, union_raw_name);
-#undef UNION_NAME_MAXLEN
 	/* FIXME: compute hash code. Should be an easy case. */
 	/* Does such a type exist? */
 	void *found = NULL;
-	if (NULL != (found = dlsym(NULL, union_uniqtype_name)))
+	if (NULL != (found = dlsym(NULL, union_uniqtype_name.text)))
 	{
 		return (struct uniqtype *) found;
 	}
@@ -367,7 +392,7 @@ __liballocs_get_or_create_union_type(unsigned n, /* struct uniqtype *first_memb_
 	}
 	
 	void *old_base = (void*) ((struct link_map *) __liballocs_rt_uniqtypes_obj)->l_addr;
-	void *reloaded = dlbind(__liballocs_rt_uniqtypes_obj, union_uniqtype_name,
+	void *reloaded = dlbind(__liballocs_rt_uniqtypes_obj, union_uniqtype_name.text,
 		allocated, sz, STT_OBJECT);
 	assert(reloaded);
 
