@@ -19,6 +19,7 @@ libstdlib-ocaml-dev
 cppo
 libgmp-dev
 clang
+gdb
 libdw-dev
 binutils-dev
 libffi-dev
