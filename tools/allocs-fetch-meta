@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+
+import argparse, contextlib, errno, fcntl, glob, os, re, shutil, signal, stat, subprocess, sys, tempfile
+
+TOOLS = os.path.dirname(os.path.realpath(__file__))
+KINDS = "roottypes dwarftypes frametypes extrasyms metavector syscalls"
+ALLOCSITE_KINDS = " allocsites alloctypes"
+SYSTEM_DEBUG_DIR = "/usr/lib/debug"
+MADE = "made"
+ALREADY_THERE = "already there"
+
+ENV = {k: v for k, v in os.environ.items()
+    if k not in ("LD_PRELOAD", "LD_AUDIT", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS")}
+ENV["LC_ALL"] = "C"
+
+# Runs its arguments. Standard input is a pipe from us: when it closes, however we died, the process group is killed.
+GUARD = 'exec 3<&0 </dev/null; { read x <&3; kill -KILL 0; } & exec "$@" 3<&-'
+
+def error(message):
+    print("allocs-fetch-meta: " + message, file=sys.stderr, flush=True)
+
+def describe(e):
+    return "%s: %s" % (e.filename, e.strerror) if e.filename else str(e)
+
+def run_tool(*command):
+    return subprocess.run(command, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, encoding="utf-8", errors="surrogateescape")
+
+def by_build_id(base, build_id, suffix="-meta.so"):
+    return "%s/.build-id/%s/%s%s" % (base, build_id[:2], build_id[2:], suffix)
+
+class Binary:
+    def __init__(self, path):
+        self.realpath = os.path.realpath(path)
+        s = os.stat(self.realpath)
+        self.file_id = (s.st_dev, s.st_ino)
+        if not stat.S_ISREG(s.st_mode) or self.read(0, 4) != b"\177ELF":
+            raise OSError(errno.ENOEXEC, "not an ELF file")
+        out = run_tool("readelf", "-W", "-S", "-n", self.realpath).stdout
+        # the runtime reads only 20-byte build IDs, and takes all zeroes to mean none
+        found = re.search(r"\bBuild ID: (?!0{40}$)([0-9a-f]{40})$", out, re.M)
+        self.build_id = found and found.group(1)
+        self.sections = {name: (int(offset, 16), int(size, 16)) for name, offset, size
+            in re.findall(r"^\s*\[\s*\d+\] (\S+)\s+\S+\s+[0-9a-f]+ ([0-9a-f]+) ([0-9a-f]+) ", out, re.M)}
+
+    def read(self, offset, size):
+        with open(self.realpath, "rb") as f:
+            f.seek(offset)
+            return f.read(size)
+
+    def debuglink(self):
+        offset, size = self.sections.get(".gnu_debuglink", (0, 0))
+        if offset + size > os.stat(self.realpath).st_size:
+            return None
+        return os.fsdecode(self.read(offset, size).split(b"\0")[0])
+
+    def mtime_ns(self):
+        return os.stat(self.realpath).st_mtime_ns
+
+def cache_dir():
+    with open(TOOLS + "/../include/meta-version.h") as f:
+        version = re.search(r"LIBALLOCS_META_VERSION (\d+)", f.read()).group(1)
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    if not base.startswith("/"):
+        base = os.environ.get("HOME", "") + "/.cache"
+        if not os.environ.get("HOME", "").startswith("/"):
+            sys.exit("allocs-fetch-meta: no place for the cache: neither XDG_CACHE_HOME nor HOME is an absolute path")
+    return base + "/liballocs/meta-" + version
+
+def is_dynamic(path):
+    try:
+        return ".dynamic" in Binary(path).sections
+    except OSError:
+        return False
+
+def libraries(path):
+    ldd = run_tool("ldd", os.path.realpath(path))
+    problems = ["library %s not found" % name for name in re.findall(r"^\t(.*) => not found$", ldd.stdout, re.M)]
+    if ldd.returncode != 0 and is_dynamic(path):
+        problems.append("ldd failed, so its libraries are not known")
+    return re.findall(r"^\t(?:.* => )?(/.*) \(0x[0-9a-f]+\)$", ldd.stdout, re.M), problems
+
+@contextlib.contextmanager
+def lock(cache, build_id):
+    fd = os.open(cache + "/locks/" + build_id, os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
+        except BlockingIOError:
+            held = False
+        yield held
+    finally:
+        os.close(fd)
+
+def remove_leftovers(cache):
+    for name in os.listdir(cache + "/tmp"):
+        with lock(cache, name.split(".")[0]) as held:
+            if held:
+                shutil.rmtree(cache + "/tmp/" + name, ignore_errors=True)
+
+# the rule in find_and_open_meta_libfile()
+def is_usable(meta, binary):
+    try:
+        with open(meta, "rb") as f:
+            return os.fstat(f.fileno()).st_mtime_ns // 10**9 >= binary.mtime_ns() // 10**9
+    except OSError:
+        return False
+
+def debug_file_candidates(binary):
+    roots = [d for d in os.environ.get("LIBALLOCS_DEBUG_PATH", "").split(":") if d] + [SYSTEM_DEBUG_DIR]
+    for root in roots:
+        yield by_build_id(root, binary.build_id, ".debug")
+    name = binary.debuglink()
+    if name:
+        directory = os.path.dirname(binary.realpath)
+        for d in directory, directory + "/.debug", SYSTEM_DEBUG_DIR + directory:
+            yield d + "/" + name
+
+def find_debug_info(binary):
+    if ".debug_info" in binary.sections:
+        return binary
+    for path in debug_file_candidates(binary):
+        try:
+            candidate = Binary(path)
+        except OSError:
+            continue
+        if candidate.build_id == binary.build_id and ".debug_info" in candidate.sections:
+            return candidate
+    return None
+
+def run_logged(command, env, log):
+    r, w = os.pipe()
+    try:
+        process = subprocess.Popen(["sh", "-c", GUARD, "sh"] + command, env=env, stdin=r, stdout=log,
+            stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            return process.wait()
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    finally:
+        os.close(r)
+        os.close(w)
+
+def symlink(target, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.symlink(target, path)
+
+def make_metadata(binary, debug_info, work, log):
+    env = dict(ENV)
+    kinds = KINDS
+    fd = os.open(work, os.O_RDONLY)
+    try:
+        # make can't handle every path, so it gets one that is always harmless
+        root = "/proc/%d/fd/%d" % (os.getpid(), fd)
+        base = root + "/meta"
+        name = root + "/" + binary.build_id
+        stem = base + name
+        if any(s.startswith(".allocs_src") for s in binary.sections):
+            kinds += ALLOCSITE_KINDS
+            # objdumpallocs doesn't follow symlinks, and alloctypes looks for .allocs by the binary's real path
+            shutil.copyfile(binary.realpath, name)
+            symlink(stem + ".allocs", base + os.path.realpath(name) + ".allocs")
+        else:
+            symlink(binary.realpath, name)
+        if debug_info is not binary:
+            symlink(debug_info.realpath, by_build_id(root + "/debug", binary.build_id, ".debug"))
+            env["LIBALLOCS_DEBUG_PATH"] = root + "/debug"
+        status = run_logged(["make", "-f", TOOLS + "/Makefile.meta", "META_BASE=" + base, "METADATA_KINDS=" + kinds,
+            stem + "-meta.so"], env, log)
+        if status == 0:
+            return work + "/meta" + name + "-meta.so"
+        for failed in glob.glob(stem + "-*.c.err"):
+            subprocess.run(["gzip", "-dc", failed[:-len("err")] + "log.gz"], env=ENV, stdin=subprocess.DEVNULL,
+                stdout=log, stderr=log)
+        log.write(b"make: exit status %d\n" % status)
+        return None
+    finally:
+        os.close(fd)
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def publish(made, target):
+    sync(made)
+    try:
+        os.replace(made, target)
+        return
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+    fd, tmp = tempfile.mkstemp(prefix=".", dir=os.path.dirname(target))
+    os.close(fd)
+    try:
+        shutil.copy2(made, tmp)
+        sync(tmp)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+def is_unchanged(binary):
+    try:
+        return Binary(binary.realpath).build_id == binary.build_id
+    except OSError:
+        return False
+
+def fetch(binary, cache, install):
+    if not binary.build_id:
+        return "skipped: no build ID"
+    meta_base = os.environ.get("META_BASE", "/usr/lib/meta")
+    target = by_build_id(meta_base if install else cache, binary.build_id)
+    candidates = [by_build_id(meta_base, binary.build_id), meta_base + binary.realpath + "-meta.so", target]
+    if any(is_usable(c, binary) for c in candidates):
+        return ALREADY_THERE
+    with lock(cache, binary.build_id) as held:
+        if not held:
+            return "skipped: another process is making it"
+        if any(is_usable(c, binary) for c in candidates):
+            return ALREADY_THERE
+        debug_info = find_debug_info(binary)
+        if not debug_info:
+            return "no debug info (none found locally)"
+        log_name = by_build_id(cache, binary.build_id, "-meta.log")
+        for path in log_name, target:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        if not os.access(os.path.dirname(target), os.W_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), os.path.dirname(target))
+        work = tempfile.mkdtemp(prefix=binary.build_id + ".", dir=cache + "/tmp")
+        try:
+            with open(log_name, "wb", buffering=0) as log:
+                made = make_metadata(binary, debug_info, work, log)
+                if made and not is_unchanged(binary):
+                    log.write(b"the binary was replaced meanwhile\n")
+                    made = None
+            if not made:
+                return "generator failed, see " + log_name
+            # the runtime declines metadata older than the binary, which may be dated in the future
+            mtime = max(binary.mtime_ns(), os.stat(made).st_mtime_ns)
+            os.utime(made, ns=(mtime, mtime))
+            publish(made, target)
+            return MADE
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+def stop(signum, frame):
+    for s in signal.SIGINT, signal.SIGTERM, signal.SIGHUP:
+        signal.signal(s, signal.SIG_IGN)
+    sys.exit(128 + signum)
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False,
+        description="Make liballocs metadata for programs and the libraries they load, and keep it where the runtime finds it.")
+    parser.add_argument("--only", action="store_true", help="only the binaries named, not their libraries")
+    parser.add_argument("--install", action="store_true",
+        help="put the metadata in $META_BASE (default /usr/lib/meta), not the user's cache")
+    parser.add_argument("binaries", metavar="BINARY", nargs="+")
+    args = parser.parse_args()
+
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    for s in signal.SIGINT, signal.SIGTERM, signal.SIGHUP:
+        if signal.getsignal(s) != signal.SIG_IGN:
+            signal.signal(s, stop)
+    sys.stdout.reconfigure(errors="surrogateescape")
+
+    cache = cache_dir()
+    for d in "tmp", "locks":
+        os.makedirs(cache + "/" + d, exist_ok=True)
+    remove_leftovers(cache)
+
+    failed = False
+    seen = set()
+    for named in args.binaries:
+        found, problems = ([], []) if args.only else libraries(named)
+        for path in [named] + found:
+            try:
+                binary = Binary(path)
+            except OSError as e:
+                error("%s: %s" % (path, e.strerror))
+                failed = True
+                continue
+            if binary.file_id in seen:
+                continue
+            seen.add(binary.file_id)
+            try:
+                outcome = fetch(binary, cache, args.install)
+            except OSError as e:
+                error("%s: %s" % (path, describe(e)))
+                failed = True
+                continue
+            print("%s: %s" % (path, outcome), flush=True)
+            failed |= outcome not in (MADE, ALREADY_THERE)
+        for problem in problems:
+            error("%s: %s" % (named, problem))
+            failed = True
+    return failed
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except OSError as e:
+        sys.exit("allocs-fetch-meta: " + describe(e))

@@ -269,7 +269,7 @@ install-data-local:
 	ln -sfn $(liballocs_includedir) $(inst)/include
 	sed 's|$(abs_top_srcdir)|$(pkglibdir)|g' config.mk > $(inst)/config.mk
 	$(INSTALL_DATA) tools/roottypes.c $(inst)/tools/
-	cd $(srcdir)/tools && $(INSTALL_SCRIPT) *.sh *.py objdeps objdumpallocs objdumpmemacc objdumpmeta objdumpmeta.awk $(inst)/tools/ && \
+	cd $(srcdir)/tools && $(INSTALL_SCRIPT) *.sh *.py allocs-fetch-meta objdeps objdumpallocs objdumpmemacc objdumpmeta objdumpmeta.awk $(inst)/tools/ && \
 	  $(INSTALL_DATA) Makefile.meta stubgen.h $(inst)/tools/ && \
 	  $(INSTALL_SCRIPT) lang/c/bin/* $(inst)/tools/lang/c/bin/ && \
 	  $(INSTALL_DATA) lang/c/lib/* $(inst)/tools/lang/c/lib/ && \
