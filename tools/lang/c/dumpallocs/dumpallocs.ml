@@ -400,9 +400,19 @@ let matchUserAllocArgs i arglist signature env maybeFunNameToPrint (calledFuncti
  in match sizeArgPos with
   Some(s) -> 
      if (length arglist) > s then 
+       (* A 'z' before the 'Z' is a count if this is a calloc. Otherwise it may be
+          an alignment, which says nothing about the type. *)
+       let isCalloc = match maybeFunNameToPrint with
+           Some(fnname) -> try_match fnname "[cC][aA][lL][lL][oO][cC]" && not (try_match fnname "[aA][lL][iI][gG][nN]")
+                && s > 0 && signatureArgSpec.[s] = 'z'
+         | None -> false
+       in
        let szEx = 
           (debug_print 2 ("Looking at arg expression number " ^ (string_of_int s) ^ "\n"); flush Stdlib.stderr); 
-          getSizeExpr (nth arglist s) env gs
+          let sizeArg = nth arglist s in
+          getSizeExpr (if isCalloc
+             then constFoldBinOp false Mult (nth arglist (s - 1)) sizeArg !typeOfSizeOf
+             else sizeArg) env gs
        in 
        match szEx with
          Existing(szType, _) -> (debug_print 2 ("Inferred that we are allocating some number of " ^ (Pretty.sprint 80 (Pretty.dprintf  "\t%a\t" d_typsig szType)) ^ "\n"); flush Stdlib.stderr );
