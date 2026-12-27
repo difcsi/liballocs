@@ -113,6 +113,7 @@ struct big_allocation *__lookup_deepest_bigalloc(const void *mem);
 /* The pageindex's recursive lock. We also hold it across mapping changes
  * and their bookkeeping, and in our private mallocs. */
 void __liballocs_lock(void);
+_Bool __liballocs_trylock(void);
 void __liballocs_unlock(void);
 /* How deep this thread is in our locks (the above, and the malloc indexes'),
  * counting from before it takes them. A signal whose handler is the program's

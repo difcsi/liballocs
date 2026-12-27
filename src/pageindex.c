@@ -1653,6 +1653,15 @@ void __liballocs_lock(void)
 	BIG_LOCK
 }
 __attribute__((visibility("protected")))
+_Bool __liballocs_trylock(void)
+{
+#ifndef NO_PTHREADS
+	__liballocs_lock_depth_inc();
+	if (0 != pthread_mutex_trylock(&mutex)) { __liballocs_lock_depth_dec(); return 0; }
+#endif
+	return 1;
+}
+__attribute__((visibility("protected")))
 void __liballocs_unlock(void)
 {
 	int lock_ret;
