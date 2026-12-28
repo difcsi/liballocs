@@ -170,12 +170,38 @@ struct big_allocation *__stackframe_allocator_find_or_create_bigalloc(
 	return b;
 }
 
+/* Is this another thread's stack? We can't walk that one. If we are on no stack
+ * that we know, e.g. in a signal handler on an alternate one, our walk may still
+ * get to it. */
+static _Bool is_other_stack(struct big_allocation *b, void **out_base, unsigned long *out_size)
+{
+	void *sp = __builtin_frame_address(0);
+	_Bool ret = 0;
+	__liballocs_lock();
+	while (b && b->allocated_by != &__stack_allocator) b = BIDX(b->parent);
+	if (b && BIGALLOC_IN_USE(b) && !((char*) sp >= (char*) b->begin && (char*) sp < (char*) b->end))
+	{
+		struct big_allocation *ours = __lookup_bigalloc_from_root(sp, &__stack_allocator, NULL);
+		ret = ours && ours != b;
+		if (ret && out_base) *out_base = b->begin;
+		if (ret && out_size) *out_size = (char*) b->end - (char*) b->begin;
+	}
+	__liballocs_unlock();
+	return ret;
+}
+
 static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 	struct uniqtype **out_type, void **out_base, 
 	unsigned long *out_size, const void** out_site)
 {		
 	++__liballocs_hit_stack_case;
 	liballocs_err_t err;
+	if (is_other_stack(b, out_base, out_size))
+	{
+		if (out_type) *out_type = NULL;
+		if (out_site) *out_site = NULL;
+		return &__liballocs_err_unrecognised_alloc_site;
+	}
 #define BEGINNING_OF_STACK ((uintptr_t) MAXIMUM_USER_ADDRESS)
 	// we want to walk a sequence of vaddrs!
 	// how do we know which is the one we want?
