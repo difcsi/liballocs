@@ -186,7 +186,9 @@ void *mmap(void *addr, size_t length, int prot, int flags,
 {
 	/* We always nudge, even for mmaps we do ourselves. This is because 
 	 * the nudge function implements some global placement policy that even
-	 * our memtables must adhere to. */
+	 * our memtables must adhere to. As in the trap path, the mapping change
+	 * and its bookkeeping are atomic under the pageindex lock. */
+	__liballocs_lock();
 	if (&__liballocs_nudge_mmap)
 	{
 		__liballocs_nudge_mmap(&addr, &length, &prot, &flags, &fd, &offset, __builtin_return_address(0));
@@ -206,6 +208,7 @@ void *mmap(void *addr, size_t length, int prot, int flags,
 	if (length > BIGGEST_BIGALLOC)
 	{
 		// skip hooking logic -- this is the pageindex
+		__liballocs_unlock();
 		return ret;
 	}
 
@@ -246,7 +249,7 @@ void *mmap(void *addr, size_t length, int prot, int flags,
 
 	if (!MMAP_RETURN_IS_ERROR(ret))
 	{
-		if (!__liballocs_systrap_is_initialized) return ret; // HACK XXX: see above for why "systrapping not init'd" here is "too early"
+		if (!__liballocs_systrap_is_initialized) { __liballocs_unlock(); return ret; } // HACK XXX: see above for why "systrapping not init'd" here is "too early"
 		__mmap_allocator_notify_mmap(ret, addr, length, prot, flags, fd, offset, __builtin_return_address(0));
 	}
 	else
@@ -254,6 +257,7 @@ void *mmap(void *addr, size_t length, int prot, int flags,
 		errno = -(intptr_t)ret;
 		ret = (void*) -1;
 	}
+	__liballocs_unlock();
 	return ret;
 }
 
@@ -265,9 +269,21 @@ void *mmap(void *addr, size_t length, int prot, int flags,
 void *mmap64(void *addr, size_t length, int prot, int flags,
                   int fd, off_t offset) __attribute__((alias("mmap")));
 
+/* These we look up at start-up as well as on first use: dlsym can wait for ld.so's
+ * lock, which a thread the program has stopped (e.g. for a collection) may hold. */
+static void *(*orig_mremap)(void *, size_t, size_t, int, ...);
+static sighandler_t (*orig_signal)(int, sighandler_t);
+static int (*orig_sigaction)(int, const struct __libc_sigaction *, struct __libc_sigaction *);
+__attribute__((constructor(101)))
+static void init_orig_fns(void)
+{
+	if (!orig_mremap) orig_mremap = dlsym(RTLD_NEXT, "mremap");
+	if (!orig_signal) orig_signal = fake_dlsym(RTLD_NEXT, "signal");
+	if (!orig_sigaction) orig_sigaction = fake_dlsym(RTLD_NEXT, "sigaction");
+}
+
 void *mremap(void *old_addr, size_t old_size, size_t new_size, int mremap_flags, ... /* void *new_address */)
 {
-	static void *(*orig_mremap)(void *, size_t, size_t, int, ...);
 	va_list ap;
 	if (!orig_mremap)
 	{
@@ -400,10 +416,13 @@ const char *assertion, const char *file,
 }
 #endif /* NDEBUG */
 
+/* in pageindex.c: SIGBUS is ours while the pageindex is mapped lazily */
+_Bool __liballocs_sigbus_sigaction(const struct __libc_sigaction *act,
+		struct __libc_sigaction *oldact);
+_Bool __liballocs_sigbus_signal(sighandler_t handler, sighandler_t *out_old);
+
 sighandler_t signal(int signum, sighandler_t handler)
 {
-	static sighandler_t (*orig_signal)(int, sighandler_t);
-	
 	sighandler_t ret;
 	if (!orig_signal)
 	{
@@ -416,7 +435,9 @@ sighandler_t signal(int signum, sighandler_t handler)
 		debug_printf(0, "Ignoring program's request to install a SIGILL handler.\n");
 		errno = ENOTSUP;
 		ret = SIG_ERR;
-	} else ret = orig_signal(signum, handler);
+	}
+	else if (signum == SIGBUS && __liballocs_sigbus_signal(handler, &ret)) {}
+	else ret = orig_signal(signum, handler);
 out:
 	return ret;
 }
@@ -424,8 +445,6 @@ out:
 int sigaction(int signum, const struct __libc_sigaction *act,
                      struct __libc_sigaction *oldact)
 {
-	static int (*orig_sigaction)(int, const struct __libc_sigaction *, struct __libc_sigaction *);
-	
 	int ret;
 	if (!orig_sigaction)
 	{
@@ -437,7 +456,36 @@ int sigaction(int signum, const struct __libc_sigaction *act,
 	{
 		debug_printf(0, "Ignoring program's request to install a SIGILL handler.\n");
 		ret = orig_sigaction(SIGILL, NULL, oldact);
-	} else ret = orig_sigaction(signum, act, oldact);
+	}
+	else if (signum == SIGBUS && __liballocs_sigbus_sigaction(act, oldact)) ret = 0;
+	else
+	{
+		/* For a signal we defer while in our locks, the kernel gets our handler; the program sees its own. */
+		struct __libc_sigaction our_act;
+		void *handler = act ? (void*) act->sa_sigaction : NULL;
+		unsigned long flags = act ? (unsigned) act->sa_flags : 0;
+		struct program_sigaction prev;
+		_Bool wrapped = __liballocs_wrap_sigaction(signum, act ? &handler : NULL, &flags, &prev);
+		if (wrapped && act)
+		{
+			our_act = *act;
+			our_act.sa_sigaction = (void (*)(int, siginfo_t *, void *)) handler;
+			our_act.sa_flags = (int) flags;
+			act = &our_act;
+		}
+		ret = orig_sigaction(signum, act, oldact);
+		if (wrapped)
+		{
+			handler = oldact ? (void*) oldact->sa_sigaction : NULL;
+			flags = oldact ? (unsigned) oldact->sa_flags : 0;
+			__liballocs_unwrap_sigaction(signum, ret, oldact ? &handler : NULL, &flags, &prev);
+			if (oldact)
+			{
+				oldact->sa_sigaction = (void (*)(int, siginfo_t *, void *)) handler;
+				oldact->sa_flags = (int) flags;
+			}
+		}
+	}
 out:
 	return ret;
 }
