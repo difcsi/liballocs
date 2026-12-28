@@ -61,8 +61,12 @@ int close(int fd);
 		? *(void**) ((uintptr_t) (((s)->saved_context->uc.uc_mcontext).MC_REG(rsp, RSP))) \
 		: (void*) (((s)->saved_context->uc.uc_mcontext).MC_REG(rip, RIP)) ) */
 
-long brk_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long brk_replacement(struct generic_syscall *s, post_handler *post)
+/* A replacement resumes the caller itself: return value in, past the trap. */
+void __liballocs_systrap_resume(struct generic_syscall *s, long ret) __attribute__((visibility("hidden")));
+#define resume __liballocs_systrap_resume
+
+long brk_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long brk_replacement(struct generic_syscall *s)
 {
 	/* Linux gives us the old value on failure, and the new value on success. 
 	 * In other words it always gives us the current sbrk. */
@@ -76,13 +80,13 @@ long brk_replacement(struct generic_syscall *s, post_handler *post)
 		GUESS_CALLER(s));
 	__liballocs_unlock();
 	
-	/* Do the post-handling and resume. */
-	post(s, (long) brk_returned, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, (long) brk_returned);
 	return (long) brk_returned;
 }
 
-long mmap_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long mmap_replacement(struct generic_syscall *s, post_handler *post)
+long mmap_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long mmap_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mmap arguments. */
 	void *addr = (void*) s->args[0];
@@ -110,13 +114,13 @@ long mmap_replacement(struct generic_syscall *s, post_handler *post)
 	}
 	__liballocs_unlock();
 
-	/* Do the post-handling and resume. */
-	post(s, (long) ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, (long) ret);
 	return (long) ret;
 }
 
-long munmap_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long munmap_replacement(struct generic_syscall *s, post_handler *post)
+long munmap_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long munmap_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mmap arguments. */
 	void *addr = (void*) s->args[0];
@@ -131,13 +135,13 @@ long munmap_replacement(struct generic_syscall *s, post_handler *post)
 		GUESS_CALLER(s));
 	__liballocs_unlock();
 	
-	/* Do the post-handling and resume. */
-	post(s, ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, ret);
 	return ret;
 }
 
-long mremap_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long mremap_replacement(struct generic_syscall *s, post_handler *post)
+long mremap_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long mremap_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mremap arguments. */
 	void *old_addr = (void*) s->args[0];
@@ -158,7 +162,7 @@ long mremap_replacement(struct generic_syscall *s, post_handler *post)
 	off_t offset = 0;
 	int fd = -1;
 	__liballocs_lock();
-	__liballocs_nudge_mmap(&addr, &/*length*/new_length, &prot, &flags, &fd, &offset, __builtin_return_address(0));
+	__liballocs_nudge_mmap(&addr, &/*length*/new_length, &prot, &flags, &fd, &offset, GUESS_CALLER(s));
 	/* If our nudger wants to force the address, we accommodate it mremapwise. */
 	if (addr != NULL)
 	{
@@ -178,13 +182,13 @@ long mremap_replacement(struct generic_syscall *s, post_handler *post)
 	}
 	__liballocs_unlock();
 	
-	/* Do the post-handling and resume. */
-	post(s, (long) ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, (long) ret);
 	return (long) ret;
 }
 
-long mprotect_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long mprotect_replacement(struct generic_syscall *s, post_handler *post)
+long mprotect_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long mprotect_replacement(struct generic_syscall *s)
 {
 	/* Unpack the mprotect arguments. */
 	void *addr = (void*) s->args[0];
@@ -200,15 +204,15 @@ long mprotect_replacement(struct generic_syscall *s, post_handler *post)
 	}
 	__liballocs_unlock();
 
-	post(s, ret, 1);
+	resume(s, ret);
 	return ret;
 }
 
 /* The preload's signal() and sigaction() keep our lazy-pageindex SIGBUS handler
  * installed; other paths (sysv_signal, sigset, raw syscall) from code we trapped
  * at start-up arrive here. FIXME: code mapped later (dlopen) is not trapped. */
-long rt_sigaction_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long rt_sigaction_replacement(struct generic_syscall *s, post_handler *post)
+long rt_sigaction_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long rt_sigaction_replacement(struct generic_syscall *s)
 {
 	int signum = (int) s->args[0];
 	const unsigned long *act = (const unsigned long *) s->args[1];
@@ -231,7 +235,7 @@ long rt_sigaction_replacement(struct generic_syscall *s, post_handler *post)
 				oldact ? &oldact[1] : NULL, &prev);
 	}
 
-	post(s, ret, 1);
+	resume(s, ret);
 	return ret;
 }
 
@@ -242,7 +246,7 @@ long rt_sigaction_replacement(struct generic_syscall *s, post_handler *post)
  * runs: the child owns its copy of the SIGBUS record. A vfork reaches the kernel
  * as a clone without CLONE_VM (libsystrap runs it so); a real vfork shares our
  * memory, so is never matched. */
-void __systrap_post_handling(struct generic_syscall *gsp, long int ret, _Bool do_caller_fixup)
+static void post_handling(struct generic_syscall *gsp, long int ret)
 {
 	if (ret == 0 && &__liballocs_sigbus_fork_child
 			&& (gsp->syscall_number == SYS_fork
@@ -253,11 +257,10 @@ void __systrap_post_handling(struct generic_syscall *gsp, long int ret, _Bool do
 	{
 		__liballocs_sigbus_fork_child();
 	}
-	__libsystrap_noop_post_handling(gsp, ret, do_caller_fixup);
 }
 
-long open_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long open_replacement(struct generic_syscall *s, post_handler *post)
+long open_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long open_replacement(struct generic_syscall *s)
 {
 	/* Unpack the arguments */
 	const char *path = (const char *) s->args[0];
@@ -269,13 +272,13 @@ long open_replacement(struct generic_syscall *s, post_handler *post)
 	
 	int ret = raw_open(path, flags, mode);
 	
-	/* Do the post-handling and resume. */
-	post(s, ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, ret);
 	return ret;
 }
 
-long openat_replacement(struct generic_syscall *s, post_handler *post) __attribute__((visibility("hidden")));
-long openat_replacement(struct generic_syscall *s, post_handler *post)
+long openat_replacement(struct generic_syscall *s) __attribute__((visibility("hidden")));
+long openat_replacement(struct generic_syscall *s)
 {
 	/* Unpack the arguments */
 	int dirfd = (int) s->args[0];
@@ -288,8 +291,8 @@ long openat_replacement(struct generic_syscall *s, post_handler *post)
 
 	int ret = raw_openat(dirfd, path, flags, mode);
 
-	/* Do the post-handling and resume. */
-	post(s, ret, 1);
+	/* Resume after the trap; libsystrap does the post-handling. */
+	resume(s, ret);
 	return ret;
 }
 
@@ -297,7 +300,7 @@ long openat_replacement(struct generic_syscall *s, post_handler *post)
  * sigaction() refuse to replace our handler, but other paths (sysv_signal,
  * sigset, raw syscall) reach rt_sigaction directly, so turn any change of
  * SIGILL's action into a query here. */
-void __systrap_pre_handling(struct generic_syscall *gsp)
+static void pre_handling(struct generic_syscall *gsp)
 {
 	if (gsp->syscall_number == SYS_rt_sigaction
 			&& (int) gsp->args[0] == /*SIGILL*/ 4
@@ -361,6 +364,8 @@ void __liballocs_systrap_init(void)
 	replaced_syscalls[SYS_open] = open_replacement;
 	replaced_syscalls[SYS_openat] = openat_replacement;
 	replaced_syscalls[SYS_rt_sigaction] = rt_sigaction_replacement;
+	__systrap_pre_handling = pre_handling;
+	__systrap_post_handling = post_handling;
 	/* Get a hold of the ld.so's link map entry. How? We get it from the auxiliary
 	 * vector. */
 	const char *interpreter_fname = NULL;
@@ -464,7 +469,7 @@ void local_liballocs_nudge_mmap(void **p_addr, size_t *p_length, int *p_prot, in
 		 * but possibly the best thing despite that. */
 		static uintptr_t unhinted_self_call_mmap_area = 0x70fffffff000; /* FIXME: sysdep */
 		*p_addr = (void*) unhinted_self_call_mmap_area;
-		unhinted_self_call_mmap_area += *p_length;
+		unhinted_self_call_mmap_area += ROUND_UP(*p_length, MIN_PAGE_SIZE); /* stay page-aligned */
 	}
 }
 
