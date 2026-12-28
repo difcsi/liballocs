@@ -1,6 +1,6 @@
 """What the debug info of a binary says about its C code, read with readelf and addr2line, and C declarations written from it."""
 
-import bisect, functools, math, os, re, subprocess, sys
+import bisect, functools, hashlib, math, os, re, subprocess, sys
 from collections import Counter
 from typing import NamedTuple
 from source import IDENTIFIER
@@ -13,6 +13,8 @@ C_LANGUAGES = {1, 2, 0xc, 0x1d, 0x2c, 0x3e}
 BASE_TYPE_NAME = re.compile(r"[A-Za-z_]\w*(?: [A-Za-z_]\w*)*", re.A)
 TEXT_ATTRIBUTES = {"name", "linkage_name", "producer", "comp_dir"}
 REFERENCE_ATTRIBUTES = {"type", "specification", "abstract_origin"}
+UNUSABLE_NAME = "unusable name"
+SYSTEM_DEBUG_DIR = "/usr/lib/debug"
 
 ENTRY = re.compile(r" <(\w+)><(\w+)>: Abbrev Number: \d+(?: \((?:DW_TAG_)?([^()]+)\))?")
 ATTRIBUTE = re.compile(r"\s+<\w+>\s+DW_AT_(\w+)\s*: (?:\((\w+)\) )?(?:\([^()]*(?:offset|index|string): \w+\): )?(.*)")
@@ -26,6 +28,8 @@ TABLE_NAME = re.compile(r"\s+(\d+)\s+(?:(\d+)\s+)?(?:\d+\s+\d+\s+|0x[0-9a-f]+\s+
 
 STRUCTS = {"structure_type": "struct", "union_type": "union"}
 TAGGED = dict(STRUCTS, enumeration_type="enum")
+LAYOUT_NUMBERS = ("byte_size", "encoding", "count", "upper_bound", "const_value", "data_member_location", "data_bit_offset", "bit_offset",
+    "bit_size")
 QUALIFIERS = {"const_type": "const ", "volatile_type": "volatile ", "restrict_type": "__restrict ", "atomic_type": ""}
 
 # where the names of the first unit in .debug_str_offsets begin, in 32-bit DWARF
@@ -63,19 +67,40 @@ def output_of(*command):
 
 
 def find_debug_file(binary):
-    binary = os.path.abspath(binary)
-    script = '. "$1/debug-funcs.sh" && find_debug_file_for "$2"'
-    found = "".join(output_of("bash", "-c", script, "bash", TOOLS, binary)).rstrip("\n") or binary
-    # this may still be the binary, if readelf can follow a link in it
-    for text in output_of("readelf", "-wi", "--dwarf-depth=1", found):
-        contents = re.match(r"Contents of the \.debug_info section(?: \(loaded from (.*)\))?:$", text)
-        if contents:
-            return contents[1] or found
-    raise NoDebugInfo(binary)
+    """The file that sticky_root_die::create() in liballocstool takes too, as offsets in the debug info must mean the same to both. It is the
+    first that exists, whether it has debug info or not."""
+    binary = os.path.realpath(binary)
+    candidates = [binary] if has_debug_info(binary) else debug_files_of(binary)
+    found = next(filter(os.path.isfile, candidates), None)
+    if not found or not has_debug_info(found):
+        raise NoDebugInfo(binary)
+    return found
+
+
+def has_debug_info(path):
+    return any(re.search(r"\] \.z?debug_info ", text) for text in output_of("readelf", "-W", "-S", path))
+
+
+def debug_files_of(binary):
+    """Where the debug info of a binary that has none can be: by its build ID, or else by its debuglink."""
+    directories = [name for name in os.environ.get("LIBALLOCS_DEBUG_PATH", "").split(":") if name] + [SYSTEM_DEBUG_DIR]
+    build_id = shell_function("read_build_id", binary)
+    paths = ["%s/.build-id/%s/%s.debug" % (name, build_id[:2], build_id[2:40]) for name in directories if build_id]
+    directory, link = os.path.dirname(binary), shell_function("read_debuglink", binary)
+    paths.append(SYSTEM_DEBUG_DIR + binary)
+    if link:
+        beside = [directory + "/" + link] if link != os.path.basename(binary) else []
+        paths += beside + [directory + "/.debug/" + link, SYSTEM_DEBUG_DIR + directory + "/" + link]
+    return paths
+
+
+def shell_function(name, argument):
+    """What a function in debug-funcs.sh writes."""
+    return "".join(output_of("bash", "-c", '. "$1/debug-funcs.sh" && "$2" "$3"', "bash", TOOLS, name, argument)).strip("\n")
 
 
 class Entry:
-    """A debugging information entry. A name that couldn't be one in C is left out."""
+    """A debugging information entry. A name that couldn't be one in C is kept as UNUSABLE_NAME."""
     __slots__ = "offset", "tag", "parent", "attributes", "children"
 
     def __init__(self, offset, tag, parent):
@@ -86,6 +111,9 @@ class Entry:
     @property
     def name(self):
         return self.attributes.get("name")
+
+    def is_named(self):
+        return "name" in self.attributes or UNUSABLE_NAME in self.attributes
 
     def number(self, attribute):
         value = self.attributes.get(attribute)
@@ -110,7 +138,7 @@ class Entry:
             if key == "name" and self.tag != "compile_unit":
                 allowed = BASE_TYPE_NAME if self.tag == "base_type" else IDENTIFIER
                 if not allowed.fullmatch(value):
-                    return
+                    key = UNUSABLE_NAME
         elif key in REFERENCE_ATTRIBUTES:
             reference = REFERENCE.match(value)
             value = int(reference[1], 16) if reference else None
@@ -220,9 +248,9 @@ class DebugInfo:
         self.went_through_dwz = any(root.tag == "partial_unit" for root in roots) \
             or any(" .gnu_debugaltlink " in text for text in output_of("readelf", "-W", "-S", self.path))
         if self.went_through_dwz:
-            print("warning: %s: dwz has moved types out of its units, so calls that need them can't be read (tools/undwz.py puts them back)"
-                % self.path, file=sys.stderr)
-        roots = [root for root in roots if root.tag == "compile_unit"]
+            print("warning: %s: dwz has processed this debug info and moved types out of its units: it can't be used, and calls that need "
+                "these types get none" % self.path, file=sys.stderr)
+        roots = self.roots = [root for root in roots if root.tag == "compile_unit"]
         uses = Counter(root.number("stmt_list") for root in roots)
         units = [root for root in roots if root.number("language") in C_LANGUAGES and root.number("stmt_list") is not None]
         shared = [root for root in units if uses[root.number("stmt_list")] > 1]
@@ -252,6 +280,21 @@ class DebugInfo:
         if table not in self.units:
             self.units[table] = Unit(self.read_unit(self.unit_offsets[table]), self.tables[table])
         return self.units[table]
+
+    def unit_from(self, root):
+        """The unit with this first entry, or None if it can't be read. It isn't kept."""
+        table = root.number("stmt_list")
+        return Unit(self.read_unit(root.offset), self.tables[table]) if self.unit_offsets.get(table) == root.offset else None
+
+    @functools.lru_cache(maxsize=None)
+    def roots_with(self, file):
+        """The first entries of all units whose line table has this file, spelled as in a Frame."""
+        found = []
+        for root in self.roots:
+            table, comp_dir = self.tables.get(root.number("stmt_list")), root.attributes.get("comp_dir", "")
+            if table and any(os.path.join(comp_dir, name) == file for name in table.files.values()):
+                found.append(root)
+        return found
 
     def read_unit(self, offset):
         entries = []
@@ -290,7 +333,7 @@ class Unit:
     """A compilation unit. root: its first entry. files: number -> name, spelled as in a Frame."""
 
     def __init__(self, entries, table):
-        self.root, self.entries = entries[0], {e.offset: e for e in entries}
+        self.root, self.entries, self.layouts = entries[0], {e.offset: e for e in entries}, {}
         self.comp_dir = self.root.attributes.get("comp_dir", "")
         self.files = {number: os.path.join(self.comp_dir, name) for number, name in table.files.items()}
         self.lines = {name: set() for name in self.files.values()}
@@ -353,6 +396,60 @@ class Unit:
                 return entry
             entry = self.type_of(entry)
         raise ValueError("a type refers to itself")
+
+    @functools.cached_property
+    def referrers(self):
+        """offset -> the entries that refer to the one there"""
+        found = {}
+        for entry in self.entries.values():
+            for attribute in REFERENCE_ATTRIBUTES & entry.attributes.keys():
+                found.setdefault(entry.attributes[attribute], []).append(entry)
+        return found
+
+    def abstract_name(self, entry):
+        """What libdwarfpp calls a struct, union or enum: without a name of its own, by that of the only entry that refers to it and to
+        no other unnamed one, or else by its offset. None if that name couldn't be one in C."""
+        if entry.is_named():
+            return entry.name
+        referrers = self.referrers.get(entry.offset, [])
+        if len(referrers) == 1 and referrers[0].tag != entry.tag and referrers[0].is_named():
+            referrer = referrers[0]
+            targets = (self.entries.get(referrer.attributes.get(attribute)) for attribute in REFERENCE_ATTRIBUTES)
+            if not any(target and target is not entry and not target.is_named() and target.tag != referrer.tag for target in targets):
+                return referrer.name
+        return "0x%x" % entry.offset
+
+    @functools.cached_property
+    def types_by_name(self):
+        """abstract name -> the structs, unions, enums and base types"""
+        found = {}
+        for entry in self.entries.values():
+            if entry.tag in TAGGED:
+                found.setdefault(self.abstract_name(entry), []).append(entry)
+            elif entry.tag == "base_type":
+                found.setdefault("bool" if entry.name == "_Bool" else entry.name, []).append(entry)
+        return found
+
+    def metadata_name(self, entry):
+        """The name by which the metadata tools find a struct, union or enum. None if another type of the unit has it too, as they take the
+        first one."""
+        name = self.abstract_name(entry)
+        return name if name and len(self.types_by_name[name]) == 1 else None
+
+    def layout(self, entry, is_whole=True):
+        """What a type is made of, equal for the same type in another unit. is_whole: a struct, union or enum isn't told by its name alone."""
+        entry = self.bare_type(entry)
+        if entry is None:
+            return None
+        if entry.tag in TAGGED and not is_whole:
+            return entry.tag, entry.name
+        if (entry.offset, is_whole) not in self.layouts:
+            target = "type" in entry.attributes and self.layout(self.type_of(entry), is_whole and entry.tag == "array_type")
+            parts = [(child.tag, child.name, *map(child.number, LAYOUT_NUMBERS), "type" in child.attributes
+                and self.layout(self.type_of(child), is_whole and child.tag == "member")) for child in entry.children]
+            made_of = entry.tag, entry.name, *map(entry.number, LAYOUT_NUMBERS), target, *parts
+            self.layouts[entry.offset, is_whole] = hashlib.sha256(repr(made_of).encode("utf-8", errors="surrogateescape")).hexdigest()
+        return self.layouts[entry.offset, is_whole]
 
     def tag_name(self, entry):
         """What a struct, union or enum is called in the declarations. One without a name, or not at top level, gets a new name."""

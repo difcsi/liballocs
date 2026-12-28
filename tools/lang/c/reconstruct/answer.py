@@ -6,15 +6,16 @@ of the source that the debug info doesn't rule out gives another."""
 import functools, itertools, os, re, subprocess
 from collections import Counter
 from typing import NamedTuple
-from debuginfo import ENV, TOOLS, WIDE_CHARACTERS, Declarations, Frame, allocation_functions
+from debuginfo import ENV, TOOLS, Declarations, Frame, allocation_functions
 from definitions import Definitions
 from gcc import TOOL_TIME_LIMIT, expand, standard_macros
 from includes import Unreadable, UnitFiles
-from landmarks import ALLOCATION, SOME_CALL, CallSites, CodeLines, Landmark, is_there
+from landmarks import ALLOCATION, LISTED, SOME_CALL, CallSites, CodeLines, Landmark, is_there
 from macros import Preprocessor, UnwantedMacros
+from names import TEXT_ENUM, TypeNames, UnitsBefore, without_text_enums
 from repair import STAND_INS, UNDECLARED, Mender
 from source import IDENTIFIER, blocks_at, cut
-from tokens import TAG_KEYWORDS, TOKEN, calls_around, closing, is_name, names_declared_in, touched_names, variables_given
+from tokens import TAG_KEYWORDS, TOKEN, calls_around, calls_in, closing, is_name, names_declared_in, touched_names, variables_given
 
 MENDS_LIMIT = 150           # changes to one reading of a function
 READINGS_LIMIT = 200        # readings of a unit for one call
@@ -23,10 +24,8 @@ CIL_MESSAGE = re.compile(r"\.i\[(\d+):[^\]]*\] : (.*)|\.i:(\d+): (?!Warning)\w+:
 UNTYPED = "__uniqtype____uninterpreted_byte"
 # the type of an array's elements, or of what is first in a made-up struct
 LEADING_TYPE = re.compile(r"(?:__uniqtype__(?:__ARR\d+_)*|structure_type \S+ \{ member : (?:\(array_type \[type = )*)([\w$]+)", re.A)
-SYNTHETIC_NAME = re.compile(r"^structure_type \S+")
 CHARACTERS = {"signed_char$8", "unsigned_char$8"}
-TEXT_ENUM = "__text_"       # see Declarations
-WIDE_TYPES = dict(zip(WIDE_CHARACTERS, ("int$32", "unsigned_char$8", "uint$16", "uint$32")))
+NOT_ALLOCATING = {"malloc_usable_size"}
 
 
 class ObjectCall(NamedTuple):
@@ -57,15 +56,31 @@ class SourceCall(NamedTuple):
     count: int = 1
 
 
+class FoundCalls(NamedTuple):
+    """calls: the SourceCalls. places: ObjectCall -> (file, line) of its SourceCall. others: ObjectCall -> whether it may allocate, for
+    those that have no SourceCall. failures: (ObjectCall, exception) for those that can't be told about."""
+    calls: list
+    places: dict
+    others: dict
+    failures: list
+
+
+class Allocation(NamedTuple):
+    """type: as in a line of an .allocs file. may_be_array: "1" or "0". meaning: equal for the same type, even if its name differs."""
+    callee: str
+    type: str
+    may_be_array: str
+    meaning: tuple = ()
+
+
 class Answer(NamedTuple):
-    """allocations: (callee, type, whether it may be an array: "1" or "0") for each allocating call on the line, all of one type.
-    reason: why there are none."""
+    """allocations: an Allocation for each allocating call on the line, all of one type. reason: why there are none."""
     allocations: tuple
     reason: str = ""
     is_read: bool = True
 
     def types(self):
-        return {(SYNTHETIC_NAME.sub("", type_), flag) for _, type_, flag in self.allocations}
+        return {(allocation.meaning, allocation.may_be_array) for allocation in self.allocations}
 
 
 def read_object_call(line):
@@ -110,7 +125,7 @@ class Dumpallocs:
 
 
 def judge(callee, type_, flag):
-    """The Answer for what dumpallocs says of one call."""
+    """The Answer for what dumpallocs says of one call. Its type still has dumpallocs' name."""
     if type_ == UNTYPED:
         return Answer((), "dumpallocs gives no type")
     if UNDECLARED in type_:
@@ -119,14 +134,7 @@ def judge(callee, type_, flag):
     name = leading[1].replace("$$", "$") if leading else ""
     if name in CHARACTERS or name.startswith(TEXT_ENUM):
         return Answer((), "text")
-    return Answer(((callee, metadata_name(type_), flag),))
-
-
-def metadata_name(type_):
-    """The type's name in the metadata. The declarations have enums of their own for the wide characters."""
-    for name, real_type in WIDE_TYPES.items():
-        type_ = type_.replace(TEXT_ENUM + name, real_type if type_.startswith("structure_type") else real_type.replace("$", "$$"))
-    return type_
+    return Answer((Allocation(callee, without_text_enums(type_), flag),))
 
 
 class UnitReader:
@@ -134,6 +142,7 @@ class UnitReader:
 
     def __init__(self, info, unit, tree, dumpallocs):
         self.info, self.unit, self.tree, self.dumpallocs = info, unit, tree, dumpallocs
+        self.units_before = UnitsBefore(info, unit, tree.folder)
 
     @functools.cached_property
     def files(self):
@@ -157,23 +166,44 @@ class UnitReader:
         return CallSites(self.unit)
 
     def source_calls(self, object_calls):
-        """([SourceCall] of the allocating ones, [(ObjectCall, exception)] of those that can't be told about)"""
-        found, unknown, failures = {}, {}, []
+        """The FoundCalls for some ObjectCalls."""
+        found, unknown, places, others, failures = {}, {}, {}, {}, []
         for call in object_calls:
             try:
                 source_call = self.source_call(call)
             except Exception as error:
                 if call.is_certain():
                     failures.append((call, error))
+                else:
+                    others[call] = True
                 continue
-            if source_call:
+            if not source_call:
+                others[call] = self.may_allocate(call)
+            else:
                 found[call] = source_call
+                places[call] = source_call.file, source_call.line
                 if not source_call.callee:
                     unknown.setdefault(source_call.frame.function, set()).add((source_call.frame.line, source_call.is_certain))
         counts = count_calls(found)
         calls = [call._replace(unknown_calls=frozenset(unknown.get(call.frame.function, ())), count=counts[call.frame])
             for call in dict.fromkeys(found.values())]
-        return calls, failures
+        return FoundCalls(calls, places, others, failures)
+
+    def may_allocate(self, call):
+        """Whether an ObjectCall that isn't one of an allocation function's may allocate all the same, as far as the debug info says."""
+        if self.is_no_call(call):
+            return False
+        called = self.call_sites.names.get(call.return_address)
+        return not called or any(self.is_like_allocation(name) for name in called)
+
+    def is_like_allocation(self, name):
+        """Whether a function has a name like those that allocate, and returns a pointer, if that is known."""
+        if not LISTED.search(name) or name in NOT_ALLOCATING:
+            return False
+        described = [entry for entry in self.unit.root.children if entry.tag == "subprogram" and name in self.unit.names_of(entry)
+            and {"type", "prototyped"} & entry.attributes.keys()]
+        returned = [self.unit.bare_type(self.unit.type_of(entry)) for entry in described]
+        return "memalign" in name or not described or any(type_ and type_.tag == "pointer_type" for type_ in returned)
 
     def source_call(self, call):
         """The SourceCall of an ObjectCall, or None if it isn't an allocating one."""
@@ -247,7 +277,7 @@ class CallReader:
     def __init__(self, unit_reader, call):
         self.unit, self.dumpallocs, tree = unit_reader.unit, unit_reader.dumpallocs, unit_reader.tree
         self.line, self.callee, self.functions = call.frame.line, call.callee, unit_reader.functions
-        self.call = call
+        self.call, self.unit_reader = call, unit_reader
         self.path = tree.find(call.frame.file, self.unit.comp_dir)
         if not self.path:
             raise Unreadable("the source directory doesn't have the file")
@@ -425,7 +455,7 @@ class CallReader:
         if not calls:
             return None
         on_line = sum(body.lines[i] == self.line for i in calls)
-        if self.call.count > on_line and self.may_have_macro(version, open_names):
+        if not self.callee and self.has_other_call(version) or self.call.count > on_line and self.may_have_macro(version, open_names):
             return Answer((), "another call there may allocate, and nothing says which of them this is")
         # gcc may have made one of these functions from another
         calls = [i for i in calls if body.tokens[i] == self.callee] or calls
@@ -435,7 +465,21 @@ class CallReader:
                 return answer
         if any(answer.types() != answers[0].types() for answer in answers):
             return Answer((), "the calls on this line have different types")
-        return Answer(tuple({allocation[0]: allocation for answer in answers for allocation in answer.allocations}.values()))
+        return Answer(tuple({allocation.callee: allocation for answer in answers for allocation in answer.allocations}.values()))
+
+    def has_other_call(self, version):
+        """Whether there is another call around the line that may be the one in the binary, whose callee isn't known: a call through a pointer
+        if it is one, or else one of a function that has a name like an allocation function's."""
+        body = version.body_lines()
+        for name in calls_in(body.tokens, *body.statements_at(self.line), set(self.unit.typedefs)):
+            if name in allocation_functions():
+                continue
+            if self.call.is_certain:
+                if name and self.unit_reader.is_like_allocation(name):
+                    return True
+            elif not name or name in self.variables or name not in self.functions and not self.definitions.is_function(name):
+                return True
+        return False
 
     def may_have_macro(self, version, open_names):
         """Whether a name in the statements on the line may be a macro that isn't known."""
@@ -474,9 +518,17 @@ class CallReader:
                 return Answer((), "dumpallocs gives several types")
             if answers:
                 answer = answers.pop()
-                is_known = all(mender.is_known(type_) for _, type_, _ in answer.allocations)
-                return answer if is_known else Answer((), "it rests on something that isn't known")
+                is_known = all(mender.is_known(allocation.type) for allocation in answer.allocations)
+                return self.with_names(answer, version, call) if is_known else Answer((), "it rests on something that isn't known")
         return Answer((), "CIL can't parse the call", is_read=False)
+
+    def with_names(self, answer, version, call):
+        """The Answer with the metadata's names."""
+        names = TypeNames(self.unit_reader.units_before, self.unit, self.function, self.call.file, self.call.line, version.body_lines(), call)
+        translated = [names.translate(allocation.type) for allocation in answer.allocations]
+        if None in translated:
+            return Answer((), "the metadata has no name that is only this type's")
+        return Answer(tuple(allocation._replace(type=type_, meaning=meaning) for allocation, (type_, meaning) in zip(answer.allocations, translated)))
 
     def declarations(self, version):
         words = set(IDENTIFIER.findall(version.header + version.body)) - {self.function.name}

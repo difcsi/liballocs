@@ -144,6 +144,26 @@ def touched_names(tokens):
     return set(declared_names(tokens) + assigned_names(tokens) + outputs_of_asm(tokens))
 
 
+def calls_in(tokens, start, end, typedefs):
+    """For each call in this part, the name of the function, or None if it is called through a member, an element or an expression."""
+    names = []
+    for i in range(max(start, 1), min(end, len(tokens) - 1)):
+        token = tokens[i]
+        if tokens[i + 1] != "(":
+            continue
+        if is_name(token):
+            names.append(None if tokens[i - 1] in (".", "->") else token)
+        elif token == "]":
+            names.append(None)
+        elif token == ")":
+            first = opening(tokens, i)
+            is_cast = tokens[first + 1] in TYPE_KEYWORDS or tokens[first + 1] in typedefs
+            before = tokens[first - 1] if first else ""
+            if not is_cast and not (is_word(before) and not is_name(before)):
+                names.append(None)
+    return names
+
+
 def calls_around(tokens, start, end):
     """For each call that this expression is an argument of as a whole, from the inside out: (start, end) of what is before its arguments."""
     found = []

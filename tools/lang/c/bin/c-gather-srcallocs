@@ -60,6 +60,18 @@ if [[ -z "$cu_allocspath" ]]; then
     cu_allocspath="$( echo "$cu_sourcepath" | grep '\.c$' | sed "s/\.[ci]$/.i.$extension/" )"
 fi
 
+# With $RECONSTRUCT_SOURCES the binary may come from anywhere, and others may be able to write to the directory it was built in.
+# They can change files and links there at any time, so only the path that was checked is read
+if [[ "$extension" == allocs ]] && [[ -n "$RECONSTRUCT_SOURCES" ]]; then
+    resolved="$( readlink -e -- "$cu_allocspath" )"
+    sources="$( readlink -e -- "$RECONSTRUCT_SOURCES" )"
+    if [[ -z "$sources" ]] || [[ "$resolved" != "${sources%/}"/* ]]; then
+        [[ -z "$resolved" ]] || echo "Warning: ignoring $resolved, which is not in $RECONSTRUCT_SOURCES" 1>&2
+        exit 0
+    fi
+    cu_allocspath="$resolved"
+fi
+
 echo "Warning: cu_allocspath is $cu_allocspath" 1>&2
 
 if [[ ! -r "$cu_allocspath" ]]; then
