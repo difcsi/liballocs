@@ -372,6 +372,30 @@ add_sane_reloc_intervals(
 	}
 }
 
+static void
+remove_reloc_targets_inside_strings(Elf *e,
+	std::map< Dwarf_Addr, sym_or_reloc_rec_to_generate >& recs)
+{
+	GElf_Shdr shdr;
+	for (Elf_Scn *scn = elf_nextscn(e, NULL); scn; scn = elf_nextscn(e, scn))
+	{
+		if (gelf_getshdr(scn, &shdr) != &shdr || shdr.sh_type != SHT_PROGBITS
+			|| (shdr.sh_flags & (SHF_ALLOC|SHF_WRITE|SHF_EXECINSTR)) != SHF_ALLOC) continue;
+		Elf_Data *data = raw_data_by_shndx(e, elf_ndxscn(scn));
+		auto i_prev = recs.lower_bound(shdr.sh_addr);
+		auto end = recs.lower_bound(shdr.sh_addr + shdr.sh_size);
+		if (!data || i_prev == end) continue;
+		for (auto i_rec = std::next(i_prev); i_rec != end; i_rec = std::next(i_prev))
+		{
+			unsigned char *bytes = (unsigned char*) data->d_buf - shdr.sh_addr;
+			if (i_prev->second.k == REC_RELOC && i_rec->second.k == REC_RELOC
+				&& std::none_of(bytes + i_prev->first, bytes + i_rec->first,
+					[](unsigned char c) { return c == '\0' || c == 0xff; })) recs.erase(i_rec);
+			else i_prev = i_rec;
+		}
+	}
+}
+
 std::map< Dwarf_Addr, sym_or_reloc_rec_to_generate >
 generate_recs(sticky_root_die& root)
 {
@@ -455,6 +479,7 @@ generate_recs(sticky_root_die& root)
 			relscn_global_base += shdr.sh_size / shdr.sh_entsize;
 		}
 	}
+	remove_reloc_targets_inside_strings(root.get_base_elf(), recs);
 	return recs;
 }
 
