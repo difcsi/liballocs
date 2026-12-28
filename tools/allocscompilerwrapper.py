@@ -124,7 +124,7 @@ class AllocsCompilerWrapper(CompilerWrapper):
         # HACK
         if not "CC_IS_CLANG" in os.environ:
             # assume gcc
-            mustHaveOpts += ["-fvar-tracking-assignments"]
+            mustHaveOpts += ["-fno-var-tracking"]
         return self.getBasicCompilerCommand() + mustHaveOpts + [x for x in itemsAndOptions if not x in mustHaveOpts]
     
     def listDefinedSymbolsMatching(self, filename, patterns, errfile=None):
