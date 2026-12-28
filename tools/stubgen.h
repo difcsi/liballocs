@@ -436,6 +436,12 @@ void ALLOC_EVENT(post_nonnull_nonzero_realloc)(void *userptr, \
 		new_allocptr, \
 		sizefn\
 	); \
+	/* The insert may have moved even if the chunk didn't: as for a new chunk. */ \
+	if (initial_lifetime_policies && new_allocptr \
+			&& (new_allocptr != userptr || sizefn(new_allocptr) != old_usable_size)) \
+	{ \
+		insert_for_chunk(new_allocptr, sizefn)->common.lifetime_policies = initial_lifetime_policies; \
+	} \
 }
 /* Now the allocator itself. */
 #define ALLOC_EVENT_ALLOCATOR_DEFS4(allocator_namefrag, index_namefrag, sizefn, do_lifetime_policies) \
