@@ -1,0 +1,575 @@
+"""What the debug info of a binary says about its C code, read with readelf and addr2line."""
+
+import bisect, functools, math, os, re, subprocess, sys
+from collections import Counter
+from typing import NamedTuple
+from source import IDENTIFIER
+
+TOOLS = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../.."))
+ENV = dict(os.environ, LC_ALL="C")
+
+# DW_LANG_C89, C, C99, C11, C17, C23
+C_LANGUAGES = {1, 2, 0xc, 0x1d, 0x2c, 0x3e}
+BASE_TYPE_NAME = re.compile(r"[A-Za-z_]\w*(?: [A-Za-z_]\w*)*", re.A)
+TEXT_ATTRIBUTES = {"name", "linkage_name", "producer", "comp_dir"}
+REFERENCE_ATTRIBUTES = {"type", "specification", "abstract_origin"}
+
+ENTRY = re.compile(r" <(\w+)><(\w+)>: Abbrev Number: \d+(?: \((?:DW_TAG_)?([^()]+)\))?")
+ATTRIBUTE = re.compile(r"\s+<\w+>\s+DW_AT_(\w+)\s*: (?:\((\w+)\) )?(?:\([^()]*(?:offset|index|string): \w+\): )?(.*)")
+REFERENCE = re.compile(r"<(?:0x)?([0-9a-f]+)>")
+NUMBER = re.compile(r"(-?\d+|0x[0-9a-f]+)(?=\s|$)(?! byte block)")
+
+TABLE_OFFSET = re.compile(r"\s+Offset:\s+(\w+)\s*$")
+TABLE_PART = re.compile(r" ?The (Directory|File Name) Table| ?(Line Number) Statements:")
+# number, directory, time and size or a checksum, name
+TABLE_NAME = re.compile(r"\s+(\d+)\s+(?:(\d+)\s+)?(?:\d+\s+\d+\s+|0x[0-9a-f]+\s+)?(?:\([^)]*\): )?(.*)")
+
+STRUCTS = {"structure_type": "struct", "union_type": "union"}
+TAGGED = dict(STRUCTS, enumeration_type="enum")
+QUALIFIERS = {"const_type": "const ", "volatile_type": "volatile ", "restrict_type": "__restrict ", "atomic_type": ""}
+
+# where the names of the first unit in .debug_str_offsets begin, in 32-bit DWARF
+FIRST_STRING_OFFSETS = 8
+
+# C's own names, which to DWARF are plain integers
+WIDE_CHARACTERS = "wchar_t", "char8_t", "char16_t", "char32_t"
+BUILTIN_TYPEDEFS = {"__builtin_va_list", "__gnuc_va_list", "va_list"}
+BASE_TYPES = {
+    "complex double": "double _Complex", "complex float": "float _Complex", "complex long double": "long double _Complex",
+    "complex _Float128": "_Float128 _Complex", "__int128 unsigned": "unsigned __int128",
+    "char8_t": "unsigned char", "char16_t": "unsigned short", "char32_t": "unsigned int", "wchar_t": "int"}
+
+
+class NoDebugInfo(Exception):
+    pass
+
+
+class Frame(NamedTuple):
+    function: str
+    file: str
+    line: int
+
+
+def output_of(*command):
+    """The lines that a command writes. If the caller stops reading, the command is ended."""
+    with subprocess.Popen(command, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            encoding="utf-8", errors="surrogateescape") as process:
+        try:
+            yield from process.stdout
+            if process.wait() < 0:
+                raise subprocess.CalledProcessError(process.returncode, command)
+        finally:
+            process.kill()
+
+
+def find_debug_file(binary):
+    binary = os.path.abspath(binary)
+    script = '. "$1/debug-funcs.sh" && find_debug_file_for "$2"'
+    found = "".join(output_of("bash", "-c", script, "bash", TOOLS, binary)).rstrip("\n") or binary
+    # this may still be the binary, if readelf can follow a link in it
+    for text in output_of("readelf", "-wi", "--dwarf-depth=1", found):
+        contents = re.match(r"Contents of the \.debug_info section(?: \(loaded from (.*)\))?:$", text)
+        if contents:
+            return contents[1] or found
+    raise NoDebugInfo(binary)
+
+
+class Entry:
+    """A debugging information entry. A name that couldn't be one in C is left out."""
+    __slots__ = "offset", "tag", "parent", "attributes", "children"
+
+    def __init__(self, offset, tag, parent):
+        self.offset, self.tag, self.parent, self.attributes, self.children = offset, tag, parent, {}, []
+        if parent:
+            parent.children.append(self)
+
+    @property
+    def name(self):
+        return self.attributes.get("name")
+
+    def number(self, attribute):
+        value = self.attributes.get(attribute)
+        return value if isinstance(value, int) else None
+
+    def in_scope(self):
+        """What is in a function, blocks included."""
+        for child in self.children:
+            yield child
+            if child.tag == "lexical_block":
+                yield from child.in_scope()
+
+    def may_be_at(self, address):
+        """Whether a function has code there, as far as its entry says. One that the linker has removed begins at 0."""
+        if "low_pc" not in self.attributes:
+            return "ranges" in self.attributes
+        start, end = self.number("low_pc"), self.number("high_pc")
+        return start is None or end is None or 0 < start <= address < end
+
+    def read_attribute(self, key, form, value):
+        if key in TEXT_ATTRIBUTES:
+            if key == "name" and self.tag != "compile_unit":
+                allowed = BASE_TYPE_NAME if self.tag == "base_type" else IDENTIFIER
+                if not allowed.fullmatch(value):
+                    return
+        elif key in REFERENCE_ATTRIBUTES:
+            reference = REFERENCE.match(value)
+            value = int(reference[1], 16) if reference else None
+        elif form and form.startswith("addrx"):
+            # readelf 2.38 looks these up in the wrong place
+            value = None
+        else:
+            number = NUMBER.match(value)
+            value = int(number[1], 0) if number else value
+            if key == "high_pc" and form != "addr" and number:
+                start = self.number("low_pc")
+                value = None if start is None else start + value
+        self.attributes[key] = value
+
+
+def read_entries(texts):
+    """Yields each entry when the next one begins, so with its attributes, but without its children."""
+    ancestors, entry = [], None
+    for text in texts:
+        start = ENTRY.match(text)
+        if start:
+            if entry:
+                yield entry
+            entry = None
+            if start[3]:
+                del ancestors[int(start[1], 16):]
+                entry = Entry(int(start[2], 16), start[3], ancestors[-1] if ancestors else None)
+                ancestors.append(entry)
+        elif entry:
+            attribute = ATTRIBUTE.match(text)
+            if attribute:
+                entry.read_attribute(*attribute.groups())
+    if entry:
+        yield entry
+
+
+class LineTable:
+    """files: number -> name. sequences: (first address, end, rows), with each row as (address, file number, line).
+
+    A sequence at address 0 is of code that the linker has removed, and is left out."""
+
+    def __init__(self):
+        self.directories, self.files, self.sequences, self.part = {}, {}, [], None
+        self.begin_sequence()
+
+    def begin_sequence(self):
+        self.file, self.line, self.start, self.address, self.rows = 1, 1, None, 0, []
+
+    def read(self, text):
+        part = TABLE_PART.match(text)
+        if part:
+            self.part = part[1] or part[2]
+        elif self.part == "Line Number":
+            self.read_statement(text)
+        elif self.part:
+            name = TABLE_NAME.match(text)
+            if name and self.part == "Directory":
+                self.directories[int(name[1])] = name[3]
+            elif name:
+                # directory 0 is the build directory, whether it is listed or not
+                directory = int(name[2] or 0)
+                self.files[int(name[1])] = os.path.join(self.directories.get(directory, "") if directory else "", name[3])
+
+    def read_statement(self, text):
+        address = re.search(r"(?:Address|PC) .*?\bto (0x[0-9a-f]+)", text)
+        if address:
+            self.address = int(address[1], 16)
+            if self.start is None:
+                self.start = self.address
+        line = re.search(r"Line by -?\d+ to (\d+)", text)
+        if line:
+            self.line = int(line[1])
+        if "]  Special opcode" in text or "]  Copy" in text:
+            self.rows.append((self.address, self.file, self.line))
+        elif "]  Set File Name to entry" in text:
+            self.file = int(re.search(r"entry (\d+)", text)[1])
+        elif text.rstrip().endswith("End of Sequence"):
+            if self.start:
+                self.sequences.append((self.start, self.address, self.rows))
+            self.begin_sequence()
+
+
+def read_line_tables(path):
+    """offset -> LineTable"""
+    tables, table = {}, None
+    for text in output_of("readelf", "-wNl", path):
+        offset = TABLE_OFFSET.match(text)
+        if offset:
+            table = tables[int(offset[1], 16)] = LineTable()
+        elif table:
+            table.read(text)
+    return tables
+
+
+class DebugInfo:
+    def __init__(self, binary):
+        self.path = find_debug_file(binary)
+        self.tables = read_line_tables(self.path)
+        self.unit_offsets = self.find_units()
+        self.sequences = [(start, end, offset, rows)
+            for offset, table in self.tables.items() for start, end, rows in table.sequences]
+        self.units = {}
+
+    def find_units(self):
+        """line table -> unit, for the C units that can be read"""
+        roots = [root for root in read_entries(output_of("readelf", "-W", "-wNi", "--dwarf-depth=1", self.path))
+            if root.tag == "compile_unit"]
+        uses = Counter(root.number("stmt_list") for root in roots)
+        units = [root for root in roots if root.number("language") in C_LANGUAGES and root.number("stmt_list") is not None]
+        shared = [root for root in units if uses[root.number("stmt_list")] > 1]
+        misnamed = [root for root in units if root not in shared and root.number("str_offsets_base") not in (None, FIRST_STRING_OFFSETS)]
+        reasons = []
+        if misnamed:
+            reasons.append("readelf gives %d the names of another unit, as clang wrote DWARF 5 (compile with -gdwarf-4)" % len(misnamed))
+        if shared:
+            reasons.append("%d share a line table, as LLVM wrote an assembly file for several units (let it write an object file)" % len(shared))
+        if reasons:
+            print("warning: %s: %d of its %d C units are left out: %s"
+                % (self.path, len(misnamed + shared), len(units), "; ".join(reasons)), file=sys.stderr)
+        left_out = {root.offset for root in misnamed + shared}
+        return {root.number("stmt_list"): root.offset for root in units if root.offset not in left_out}
+
+    def sequence_at(self, address):
+        """(line table, rows) of the code at this address. None if there is none, or if the linker has folded several functions into it."""
+        covering = [(table, rows) for start, end, table, rows in self.sequences if start <= address < end]
+        return covering[0] if len(covering) == 1 else None
+
+    def unit_at(self, address):
+        """The unit with the code at this address. None if there is none, or if it isn't C."""
+        sequence = self.sequence_at(address)
+        if not sequence or sequence[0] not in self.unit_offsets:
+            return None
+        table = sequence[0]
+        if table not in self.units:
+            self.units[table] = Unit(self.read_unit(self.unit_offsets[table]), self.tables[table])
+        return self.units[table]
+
+    def read_unit(self, offset):
+        entries = []
+        for entry in read_entries(output_of("readelf", "-W", "-wNi", "--dwarf-start=%d" % offset, self.path)):
+            if entries and not entry.parent:
+                break
+            entries.append(entry)
+        return entries
+
+    def place_of(self, address):
+        """(file, line) of the code at this address, as addr2line has it: the last of the rows that aren't behind it."""
+        _, rows = self.sequence_at(address)
+        i = bisect.bisect(rows, (address, math.inf)) - 1
+        return (self.unit_at(address).files.get(rows[i][1]), rows[i][2]) if i >= 0 else None
+
+    def frames(self, address):
+        """The function at this address and those it is inlined in, innermost first. Nothing if they aren't in the unit there."""
+        unit = self.unit_at(address)
+        if not unit:
+            return []
+        output = [text.rstrip("\n") for text in output_of("addr2line", "-fi", "-e", self.path, hex(address))]
+        frames = []
+        for function, place in zip(output[::2], output[1::2]):
+            known = re.match(r"(.*):([1-9]\d*)(?: \(discriminator \d+\))?$", place)
+            if not known:
+                return []
+            frames.append(Frame(function, known[1], int(known[2])))
+        # addr2line may take a removed function, which begins at 0, for what is really there
+        places = [(frame.file, frame.line) for frame in frames]
+        is_there = places and places[0] == self.place_of(address) and unit.inlined_calls.issuperset(places[1:]) \
+            and unit.has_code_at(frames[-1].function, address)
+        return frames if is_there else []
+
+
+class Unit:
+    """A compilation unit. root: its first entry. files: number -> name, spelled as in a Frame."""
+
+    def __init__(self, entries, table):
+        self.root, self.entries = entries[0], {e.offset: e for e in entries}
+        self.comp_dir = self.root.attributes.get("comp_dir", "")
+        self.files = {number: os.path.join(self.comp_dir, name) for number, name in table.files.items()}
+        self.lines = {name: set() for name in self.files.values()}
+        for _, _, rows in table.sequences:
+            for _, number, line in rows:
+                if number in self.files:
+                    self.lines[self.files[number]].add(line)
+        self.typedefs = {e.name: e for e in self.root.children if e.tag == "typedef" and e.name}
+
+    @functools.cached_property
+    def inlined_calls(self):
+        """Where the calls of inlined functions are, as (file, line). The line table doesn't always have them."""
+        return {(self.files.get(e.number("call_file")), e.number("call_line"))
+            for e in self.entries.values() if e.tag == "inlined_subroutine"}
+
+    def has_code_at(self, function, address):
+        return any(e.tag == "subprogram" and e.may_be_at(address) and function in self.names_of(e) for e in self.entries.values())
+
+    def names_of(self, function):
+        """Its name and its linkage name. They can be in another entry for the same function."""
+        other = self.entries.get(function.attributes.get("specification", function.attributes.get("abstract_origin")))
+        return {e.attributes[key] for e in (function, other) if e for key in ("name", "linkage_name") if key in e.attributes}
+
+    def declarations(self):
+        """C declarations of everything."""
+        return Declarations(self).lines
+
+    def declared_at(self, function):
+        """Where the definitions of this name are, as (file, line)."""
+        places = set()
+        for entry in self.root.children:
+            if entry.tag == "subprogram" and "declaration" not in entry.attributes:
+                specification = self.entries.get(entry.attributes.get("specification"))
+                described = dict(specification.attributes if specification else {}, **entry.attributes)
+                file, line = self.files.get(described.get("decl_file")), described.get("decl_line")
+                if function in self.names_of(entry) and file and line:
+                    places.add((file, line))
+        return places
+
+    def variables(self, function):
+        """name -> [(type, line)] of the parameters and local variables of a function"""
+        found = {}
+        for entry in function.in_scope():
+            if entry.tag in ("formal_parameter", "variable") and entry.name and entry.name != "__PRETTY_FUNCTION__":
+                found.setdefault(entry.name, []).append((self.type_of(entry), entry.number("decl_line") or 0))
+        return found
+
+    def type_of(self, entry):
+        """The entry of its type. None is void."""
+        if "type" not in entry.attributes:
+            return None
+        if entry.attributes["type"] not in self.entries:
+            raise ValueError("a type is not in its unit")
+        return self.entries[entry.attributes["type"]]
+
+    def bare_type(self, entry):
+        """Without typedefs and qualifiers."""
+        for _ in self.entries:
+            if entry is None or entry.tag != "typedef" and entry.tag not in QUALIFIERS:
+                return entry
+            entry = self.type_of(entry)
+        raise ValueError("a type refers to itself")
+
+    def tag_name(self, entry):
+        """What a struct, union or enum is called in the declarations. One without a name, or not at top level, gets a new name."""
+        if not entry.name:
+            return "__anon_%x" % entry.offset
+        return entry.name if entry.parent is self.root else "%s__local_%x" % (entry.name, entry.offset)
+
+    def typedef_name(self, entry):
+        """What a typedef is called in the declarations. None for one in a function: there may be another of its name at top level."""
+        return entry.name if entry.parent is self.root or entry.name in WIDE_CHARACTERS else None
+
+    def declared_type(self, entry):
+        """The entry of its type, past typedefs that the declarations don't have."""
+        target = self.type_of(entry)
+        if target and target.tag == "typedef" and not self.typedef_name(target):
+            return self.declared_type(target)
+        return target
+
+    def declare(self, entry, name=""):
+        """C text that gives the name this type."""
+        if entry is None:
+            return "void " + name
+        if entry.tag == "base_type":
+            if not entry.name:
+                raise ValueError("a base type has no usable name")
+            return BASE_TYPES.get(entry.name, entry.name) + " " + name
+        if entry.tag in TAGGED:
+            return "%s %s %s" % (TAGGED[entry.tag], self.tag_name(entry), name)
+        target = self.declared_type(entry)
+        if entry.tag == "typedef":
+            typedef = self.typedef_name(entry)
+            return typedef + " " + name if typedef else self.declare(target, name)
+        if entry.tag == "pointer_type":
+            needs_parentheses = target and target.tag in ("array_type", "subroutine_type")
+            return self.declare(target, "(*%s)" % name if needs_parentheses else "*" + name)
+        if entry.tag in QUALIFIERS:
+            qualifier = QUALIFIERS[entry.tag]
+            if target and target.tag in ("pointer_type", "restrict_type"):
+                return self.declare(target, qualifier + name)
+            return qualifier + self.declare(target, name)
+        if entry.tag == "array_type":
+            return self.declare(target, name + "".join("[%d]" % self.length(e) for e in entry.children))
+        if entry.tag == "subroutine_type":
+            return self.declare(target, name + self.parameters(entry))
+        raise ValueError("no C type: " + entry.tag)
+
+    def length(self, dimension):
+        count, last = dimension.number("count"), dimension.number("upper_bound")
+        if count is None:
+            count = 0 if last is None else last + 1
+        return count if 0 <= count < 1 << 62 else 0
+
+    def parameters(self, function, with_names=False):
+        """The parameter list of a function or function type."""
+        texts = [self.declare(self.type_of(e), with_names and e.name or "")
+            for e in function.children if e.tag == "formal_parameter"]
+        if any(e.tag == "unspecified_parameters" for e in function.children):
+            return "(%s)" % ", ".join(texts + ["..."] if texts else [])
+        return "(%s)" % (", ".join(texts) or ("void" if "prototyped" in function.attributes else ""))
+
+    def define(self, entry):
+        """C text that defines a struct, union or enum."""
+        return self.declare(entry) + self.body(entry)
+
+    def body(self, entry):
+        if entry.tag == "enumeration_type":
+            return "{ %s }" % ", ".join("%s = %d" % (e.name, e.number("const_value")) for e in entry.children if e.name)
+        members = []
+        for member in entry.children:
+            if member.tag != "member":
+                continue
+            target, bits = self.type_of(member), member.number("bit_size")
+            if not member.name and target and target.tag in STRUCTS and not target.name:
+                members.append("%s %s;" % (STRUCTS[target.tag], self.body(target)))
+            elif member.name:
+                members.append(self.declare(target, member.name) + ("" if bits is None else " : %d" % bits) + ";")
+        return "{ %s }" % " ".join(members)
+
+
+class Declarations:
+    """C declarations for one unit, each after those it needs: of what these words need, or of everything. The words are those of a function,
+    without its own name.
+
+    Each wide character type is an enum of its own here, so that dumpallocs' answer still tells it from an integer."""
+
+    def __init__(self, unit, words=None):
+        self.unit, self.words, self.lines = unit, words, []
+        self.done, self.announced, self.incomplete = set(), set(), []
+        self.add_text_types()
+        self.add_types()
+        self.add_standard_types()
+        self.add_variables_and_functions()
+        self.complete()
+
+    def add_type(self, entry):
+        """Also declares this type, for example that of a local variable."""
+        self.need(entry, True)
+        self.complete()
+
+    def is_used(self, name):
+        return self.words is None or name in self.words
+
+    def add_text_types(self):
+        for name in WIDE_CHARACTERS:
+            self.lines.append("enum __text_%s { __text_%s_0 = -1, __text_%s_1 = 1 };" % (name, name, name))
+        self.lines.append("typedef __builtin_va_list __gnuc_va_list; typedef __builtin_va_list va_list;")
+
+    def add_types(self):
+        types = [e for e in self.unit.root.children if e.name != "__va_list_tag"]
+        for entry in types:
+            if entry.tag == "enumeration_type" and any(self.is_used(e.name) for e in [entry] + entry.children):
+                self.need(entry, True)
+            elif entry.tag in STRUCTS and entry.name and self.is_used(entry.name):
+                self.announce(entry)
+        for entry in types:
+            if (entry.tag in STRUCTS or entry.tag == "typedef") and entry.name and self.is_used(entry.name):
+                self.need(entry, True)
+
+    def add_standard_types(self):
+        for name in WIDE_CHARACTERS:
+            if name not in self.unit.typedefs:
+                self.lines.append("typedef enum __text_%s %s;" % (name, name))
+        described = {e.name for e in self.unit.root.children}
+        self.lines += [text for name, text in standard_types().items() if name not in described and self.is_used(name)]
+
+    def add_variables_and_functions(self):
+        seen = set()
+        for entry in self.unit.root.children:
+            name = entry.name
+            if entry.tag not in ("variable", "subprogram") or not name or name in seen or not self.is_used(name) \
+                    or name.startswith("__builtin_") or name in WIDE_CHARACTERS:
+                continue
+            seen.add(name)
+            target = self.unit.type_of(entry)
+            self.need(target, False)
+            if entry.tag == "subprogram":
+                self.need_parameters(entry)
+                name += self.unit.parameters(entry)
+            self.lines.append("extern %s;" % self.unit.declare(target, name))
+        for name, prototype in allocation_functions().items():
+            if prototype and name not in seen and self.is_used(name):
+                self.lines.append("extern %s;" % prototype)
+            self.lines.append("extern void *__other_%s ();" % name)
+
+    def announce(self, entry):
+        """A struct has to be known at top level before a parameter list mentions it."""
+        if entry.offset not in self.announced:
+            self.announced.add(entry.offset)
+            self.lines.append(self.unit.declare(entry) + ";")
+            self.incomplete.append(entry)
+
+    def complete(self):
+        while self.incomplete:
+            self.need(self.incomplete.pop(0), True)
+
+    def need(self, entry, by_value):
+        """Adds what has to come before a use of this type."""
+        if entry is None or entry.tag == "base_type":
+            return
+        if entry.tag in STRUCTS:
+            self.need_struct(entry, by_value)
+        elif entry.tag == "enumeration_type":
+            self.define_once(entry)
+        elif entry.tag == "typedef":
+            self.need_typedef(entry, by_value)
+        elif entry.tag == "subroutine_type":
+            self.need(self.unit.type_of(entry), False)
+            self.need_parameters(entry)
+        else:
+            by_value = entry.tag == "array_type" or by_value and entry.tag != "pointer_type"
+            self.need(self.unit.type_of(entry), by_value)
+
+    def need_parameters(self, function):
+        for entry in function.children:
+            if entry.tag == "formal_parameter":
+                self.need(self.unit.type_of(entry), False)
+
+    def need_struct(self, entry, by_value):
+        is_at_top_level = entry.name and entry.parent is self.unit.root
+        if entry.name != "__va_list_tag" and (is_at_top_level or not by_value):
+            self.announce(entry)
+        if by_value and entry.offset not in self.done and "declaration" not in entry.attributes:
+            self.done.add(entry.offset)
+            for member in entry.children:
+                if member.tag == "member":
+                    self.need(self.unit.type_of(member), True)
+            self.lines.append(self.unit.define(entry) + ";")
+
+    def define_once(self, enum):
+        if enum.offset not in self.done and "declaration" not in enum.attributes:
+            self.done.add(enum.offset)
+            self.lines.append(self.unit.define(enum) + ";")
+
+    def need_typedef(self, entry, by_value):
+        target, name = self.unit.type_of(entry), self.unit.typedef_name(entry)
+        if by_value or not name:
+            self.need(target, by_value)
+        if not name or name in self.done or name in BUILTIN_TYPEDEFS:
+            return
+        self.done.add(name)
+        if name in WIDE_CHARACTERS:
+            self.lines.append("typedef enum __text_%s %s;" % (name, name))
+            return
+        self.need(target, False)
+        self.lines.append("typedef %s;" % self.unit.declare(target, name))
+
+
+def allocation_functions():
+    """name -> prototype, or None for those that only LIBALLOCS_ALLOC_FNS names, as in a normal build"""
+    functions = {
+        "malloc": "void *malloc (unsigned long)",
+        "calloc": "void *calloc (unsigned long, unsigned long)",
+        "realloc": "void *realloc (void *, unsigned long)"}
+    for name in re.findall(r"([A-Za-z_]\w*)\(", os.environ.get("LIBALLOCS_ALLOC_FNS", "")):
+        functions.setdefault(name, None)
+    return functions
+
+
+@functools.lru_cache(maxsize=None)
+def standard_types():
+    """name -> declaration, for the types of the headers that every C compiler has"""
+    result = subprocess.run(["gcc", "-ffreestanding", "-E", "-P", "-xc", "-"], input="#include <stddef.h>\n#include <stdint.h>\n",
+        env=ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8")
+    found = re.finditer(r"typedef [\w\s]*?\b(\w+)\s*;", result.stdout)
+    return {m[1]: m[0] for m in found if m[1] not in WIDE_CHARACTERS}
