@@ -894,7 +894,8 @@ class dumpAllocsVisitor = fun (fl: Cil.file) -> object(self)
               | None -> SkipChildren (*this means it's not an allocation function *)
               | Some sz -> begin
                 let allocString, isComplete = match sz with
-                  Existing(ts, isComplete) when isSinglyIndirectGenericPointerTypesig ts ->
+                  Existing(ts, isComplete) when isSinglyIndirectGenericPointerTypesig ts
+                    && (not !usePointerType || ultimatePointeeTs (getConcreteType ts) = Cil.typeSig voidType) ->
                     ("__uniqtype____EXISTS1___PTR__1", isComplete)
                 | Existing(ts, isComplete) ->
                     ((symnameFromSig ts), isComplete)
