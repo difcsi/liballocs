@@ -333,10 +333,20 @@ static inline void ensure_has_bitmap_to(struct allocator *a,
 		/ (MALLOC_ALIGN * BITMAP_WORD_NBITS);
 	if (__builtin_expect(info->nwords < total_words, 0))
 	{
+		unsigned long old_nwords = info->nwords;
+#ifndef NO_BIGALLOCS
+		/* __generic_malloc_arena_lost_range mustn't touch a bitmap that is moving. */
+		__liballocs_lock();
+		info->nwords = 0;
+#endif
 		info->bitmap = __liballocs_private_realloc(info->bitmap,
 			total_words * sizeof (bitmap_word_t));
 		if (!info->bitmap) abort();
-		bzero(info->bitmap + info->nwords, (total_words - info->nwords) * sizeof (bitmap_word_t));
+#ifndef NO_BIGALLOCS
+		info->nwords = old_nwords;
+		__liballocs_unlock();
+#endif
+		bzero(info->bitmap + old_nwords, (total_words - old_nwords) * sizeof (bitmap_word_t));
 		info->nwords = total_words;
 	}
 }
