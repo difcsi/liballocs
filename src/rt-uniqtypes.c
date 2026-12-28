@@ -18,9 +18,6 @@
 #define HIDDEN __attribute__((visibility("hidden")))
 
 void *__liballocs_rt_uniqtypes_obj HIDDEN;
-ElfW(Sym) *__liballocs_rt_uniqtypes_dynsym HIDDEN;
-ElfW(Word) *__liballocs_rt_uniqtypes_gnu_hash HIDDEN;
-unsigned char *__liballocs_rt_uniqtypes_dynstr HIDDEN;
 
 struct uniqtype *pointer_to___uniqtype__void HIDDEN;
 struct uniqtype *pointer_to___uniqtype____uninterpreted_byte HIDDEN;
@@ -34,28 +31,6 @@ struct uniqtype *pointer_to___uniqtype__long_int HIDDEN;
 struct uniqtype *pointer_to___uniqtype__Elf64_auxv_t HIDDEN;
 struct uniqtype *pointer_to___uniqtype____ARR0_signed_char HIDDEN;
 struct uniqtype *pointer_to___uniqtype__intptr_t HIDDEN;
-
-/* FIXME: why is this function necessary?
- * We keep pointers into this object. Why?
- * We use them only in get_type_from_symname,
- * which appears to be just a faster way than fake_dlsym. */
-__attribute__((visibility("hidden")))
-void
-update_rt_uniqtypes_obj(void *handle, void *old_base)
-{
-	_Bool unchanged_base = (handle == __liballocs_rt_uniqtypes_obj) &&
-		(void*) ((struct link_map *) handle)->l_addr == old_base;
-	if (!unchanged_base)
-	{
-		/* FIXME: if we get here, it's bad! Our dlbind stuff just moved.
-		 * We really need to fix libdlbind so that this doesn't happen,
-		 * i.e. sticking its fingers more deeply into the ld.so. */
-		__liballocs_rt_uniqtypes_obj = handle;
-		__liballocs_rt_uniqtypes_dynsym = get_dynsym(handle);
-		__liballocs_rt_uniqtypes_dynstr = get_dynstr(handle);
-		__liballocs_rt_uniqtypes_gnu_hash = get_gnu_hash(handle);
-	}
-}
 
 void init_rt_uniqtypes_obj(void)
 {
