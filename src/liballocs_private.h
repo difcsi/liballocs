@@ -18,7 +18,9 @@ typedef bool _Bool;
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <errno.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 #include <link.h>
 #include "systrap.h"
 #include "librunt.h"
@@ -70,6 +72,28 @@ extern char execfile_name[4096];
 extern const char *meta_base;
 extern unsigned meta_base_len;
 const char *ensure_meta_base(void) __attribute__((visibility("hidden")));
+/* Starts a command that is not the program's child. fd, unless -1, is its descriptor 3. It gets /dev/null for
+ * 0 and 1. Returns 0 or an errno. */
+int run_unnoticed(const char *path, char **argv, char **envp, int fd)
+	__attribute__((visibility("hidden")));
+/* NULL if run_unnoticed can work here, else the reason. */
+const char *why_not_unnoticed(void) __attribute__((visibility("hidden")));
+
+#ifndef SYS_close_range
+#define SYS_close_range 436
+#endif
+/* Not libc's: that may be trapped, and sets errno. */
+static inline __attribute__((always_inline)) long own_syscall(long num, long arg0, long arg1, long arg2, long arg3)
+{
+	long ret = -ENOSYS;
+#ifdef __x86_64__
+	register long r10 __asm__("r10") = arg3;
+	__asm__ volatile ("syscall" : "=a"(ret)
+		: "0"(num), "D"(arg0), "S"(arg1), "d"(arg2), "r"(r10) : "rcx", "r11", "memory");
+#endif
+	return ret;
+}
+
 
 /* Not librunt's, whose buffer all threads share. This one lives until the end of the enclosing block. */
 #define realpath_quick(arg) realpath((arg), (char[4096]){0})
