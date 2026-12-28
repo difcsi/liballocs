@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include <assert.h>
 #include "liballocs.h"
 #include "allocmeta.h"
@@ -128,7 +129,11 @@ int main(void)
 		{ NULL }
 	};
 	assert(__liballocs_get_alloc_type(small[0]));
+	/* libc's own chunk has an unknown site: that counts as an aborted query, but not in a walk */
+	assert(strdup("from an unknown site"));
+	unsigned long naborted = __liballocs_aborted_unrecognised_allocsite;
 	assert(0 == __liballocs_walk_allocations_df(&top, find_cb, w));
+	assert(__liballocs_aborted_unrecognised_allocsite == naborted);
 	for (int i = 0; i < 3; ++i)
 	{
 		assert(w[i].n == 1);

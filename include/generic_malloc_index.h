@@ -816,6 +816,8 @@ int __generic_malloc_walk_allocations(struct allocator *a, sizefn_t *sizefn,
 		struct big_allocation *b;
 		unsigned long bit_idx;
 		struct insert ins;
+		struct uniqtype *t;
+		const void *site;
 	} batch[WALK_BATCH];
 	unsigned n;
 	do
@@ -867,23 +869,35 @@ int __generic_malloc_walk_allocations(struct allocator *a, sizefn_t *sizefn,
 		pthread_mutex_unlock(&info->mutex);
 #endif
 		__liballocs_lock_depth_dec();
+		/* Not as a query does it, which records the sites that it doesn't know. The lock keeps their files loaded. */
+		__liballocs_lock();
 		for (unsigned i = 0; i < n; ++i)
 		{
-			struct uniqtype *t = NULL;
-			void *site = NULL;
-			allocsite_id_t known_id = INSERT_IS_WITH_TYPE((&batch[i].ins))
-				? batch[i].ins.with_type.alloc_site_id : (allocsite_id_t) -1;
-			/* This may write to the insert, so it gets our copy. */
-			__liballocs_extract_and_output_alloc_site_and_type(&batch[i].ins, &t, &site);
-			if ((char*) site < MINIMUM_USER_ADDRESS) site = NULL;
-			if (!site && known_id != (allocsite_id_t) -1)
-				site = (void*) __liballocs_allocsite_by_id(known_id & 0x7fff);
+			struct insert *ins = &batch[i].ins;
+			if (INSERT_IS_WITH_TYPE(ins))
+			{
+				allocsite_id_t id = ins->with_type.alloc_site_id;
+				batch[i].t = UNIQTYPE_UNSHIFT_FROM_INSERT(ins->with_type.uniqtype_shifted);
+				batch[i].site = (id == (allocsite_id_t) -1) ? NULL : __liballocs_allocsite_by_id(id & 0x7fff);
+			}
+			else
+			{
+				batch[i].site = (void*) (uintptr_t) ins->initial.alloc_site;
+				struct allocsite_entry *entry = __liballocs_find_allocsite_entry_at(batch[i].site);
+				batch[i].t = entry ? entry->uniqtype : NULL;
+				/* a query found no type, and left the ID -1 where the site was */
+				if ((char*) batch[i].site < MINIMUM_USER_ADDRESS) batch[i].site = NULL;
+			}
+		}
+		__liballocs_unlock();
+		for (unsigned i = 0; i < n; ++i)
+		{
 			struct alloc_tree_link link = {
 				.container = { pos->base, pos->bigalloc_or_uniqtype },
 				.containee_coord = 1 + batch[i].bit_idx,
 				.containee_end = batch[i].end
 			};
-			int ret = cb(batch[i].b, batch[i].chunk, t, site, &link, arg);
+			int ret = cb(batch[i].b, batch[i].chunk, batch[i].t, batch[i].site, &link, arg);
 			if (ret) return ret;
 		}
 		if (n) begin = (char*) batch[n-1].chunk + 1;
