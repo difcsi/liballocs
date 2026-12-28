@@ -62,15 +62,15 @@ liballocs_err_t __alloca_get_info(void *obj, struct big_allocation *b,
 	assert(info);
 	if (!info || NULL == (heap_info = lookup_object_info(
 		alloca_arena_for_userptr(obj, b),
-		obj, &base, &alloc_usable_chunksize, NULL, usable_size)))
+		obj, &base, &alloc_usable_chunksize, NULL, usable_size))
+		|| (char*) obj >= (char*) base + alloc_usable_chunksize)
 	{
-		/* For an unindexed chunk, we don't know the base, so we don't know anything. */
-		++__liballocs_aborted_unindexed_alloca;
-		return &__liballocs_err_unindexed_alloca_object;
+		/* No chunk, or only the nearest one below, which ends before obj.
+		 * So obj is in the rest of the frame, e.g. a local. */
+		return __stackframe_allocator.get_info(obj, b, out_type, out_base, out_size, out_site);
 	}
 	assert(base);
-	caller_usable_size = caller_usable_size_for_chunk_and_usable_size(base,
-		alloc_usable_chunksize);
+	caller_usable_size = alloc_usable_chunksize; /* already excludes the insert */
 	assert(heap_info);
 	if (out_base) *out_base = base;
 	if (out_size) *out_size = caller_usable_size;
@@ -92,17 +92,17 @@ void __liballocs_unindex_stack_objects_counted_by(unsigned long *bytes_counter, 
 {
 	struct big_allocation *b = __lookup_bigalloc_under_pageindex(bytes_counter,
 		&__stackframe_allocator, NULL);
-	if (*bytes_counter == 0) goto out;
-	if (!b) abort();
-	
-	/* Starting at the stack pointer, we look for indexed chunks and 
-	 * keep unindexing until we have unindexed exactly *bytes_counter bytes. */
 	void *sp;
 	#ifdef UNW_TARGET_X86
 		__asm__ ("movl %%esp, %0\n" :"=r"(sp));
 	#else // assume X86_64 for now
 		__asm__("movq %%rsp, %0\n" : "=r"(sp));
 	#endif
+	if (*bytes_counter == 0) goto out;
+	if (!b) abort();
+	
+	/* Starting at the stack pointer, we look for indexed chunks and 
+	 * keep unindexing until we have unindexed exactly *bytes_counter bytes. */
 	ensure_arena_covers_addr(b, sp);
 
 	struct arena_bitmap_info *info = b->suballocator_private;
@@ -145,8 +145,9 @@ void __liballocs_unindex_stack_objects_counted_by(unsigned long *bytes_counter, 
 		}
 	}
 out:
-	/* FIXME: be more discriminating in what cache we zap -- only ours or children */
-	__liballocs_uncache_all(frame_addr, total_to_unindex);
+	/* FIXME: be more discriminating in what cache we zap -- only ours or children.
+	 * The chunks, and the frame itself, begin below frame_addr. */
+	__liballocs_uncache_all(sp, (char*) frame_addr - (char*) sp);
 	if (b) __liballocs_delete_bigalloc_at(bytes_counter, &__stackframe_allocator);
 }
 
