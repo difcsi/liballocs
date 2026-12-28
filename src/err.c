@@ -31,7 +31,13 @@ FILE *get_stream_err(void)
 			debug_printf(0, "could not open %s for writing\n", errvar);
 		}
 		stream_err = opened;
-	} else stream_err = stderr;
+	}
+	else
+	{
+		stream_err = stderr;
+		/* Before libc has set up environ, getenv finds nothing. */
+		if (environ) opened = stderr;
+	}
 	assert(stream_err);
 	return stream_err;
 }
