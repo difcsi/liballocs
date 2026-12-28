@@ -423,7 +423,8 @@ static void deferred_mapping_handle_signal(int n, siginfo_t *info, void *ucontex
 	if (is_handler && (act.sa_flags & SA_RESETHAND)) oldaction.sa_handler = SIG_DFL;
 	unlock_sigbus_record(&saved_mask);
 	/* Only these faults happen again if we return; others were sent or are one-off. */
-	_Bool recurs = info->si_code >= BUS_ADRALN && info->si_code <= BUS_MCEERR_AR;
+	_Bool recurs = (info->si_code >= BUS_ADRALN && info->si_code <= BUS_MCEERR_AR)
+		|| info->si_code == SI_KERNEL;
 	if (act.sa_handler == SIG_IGN && !recurs) return;
 	if (is_handler)
 	{
