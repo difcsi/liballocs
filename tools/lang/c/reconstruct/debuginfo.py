@@ -1,4 +1,4 @@
-"""What the debug info of a binary says about its C code, read with readelf and addr2line."""
+"""What the debug info of a binary says about its C code, read with readelf and addr2line, and C declarations written from it."""
 
 import bisect, functools, math, os, re, subprocess, sys
 from collections import Counter
@@ -216,8 +216,13 @@ class DebugInfo:
 
     def find_units(self):
         """line table -> unit, for the C units that can be read"""
-        roots = [root for root in read_entries(output_of("readelf", "-W", "-wNi", "--dwarf-depth=1", self.path))
-            if root.tag == "compile_unit"]
+        roots = list(read_entries(output_of("readelf", "-W", "-wNi", "--dwarf-depth=1", self.path)))
+        self.went_through_dwz = any(root.tag == "partial_unit" for root in roots) \
+            or any(" .gnu_debugaltlink " in text for text in output_of("readelf", "-W", "-S", self.path))
+        if self.went_through_dwz:
+            print("warning: %s: dwz has moved types out of its units, so calls that need them can't be read (tools/undwz.py puts them back)"
+                % self.path, file=sys.stderr)
+        roots = [root for root in roots if root.tag == "compile_unit"]
         uses = Counter(root.number("stmt_list") for root in roots)
         units = [root for root in roots if root.number("language") in C_LANGUAGES and root.number("stmt_list") is not None]
         shared = [root for root in units if uses[root.number("stmt_list")] > 1]
@@ -481,6 +486,10 @@ class Declarations:
                     or name.startswith("__builtin_") or name in WIDE_CHARACTERS:
                 continue
             seen.add(name)
+            if entry.tag == "subprogram" and "declaration" in entry.attributes and not {"type", "prototyped"} & entry.attributes.keys():
+                # older gccs leave the type out if the function is only called
+                self.lines.append("extern %s;" % (allocation_functions().get(name) or "long %s ()" % name))
+                continue
             target = self.unit.type_of(entry)
             self.need(target, False)
             if entry.tag == "subprogram":
@@ -490,6 +499,7 @@ class Declarations:
         for name, prototype in allocation_functions().items():
             if prototype and name not in seen and self.is_used(name):
                 self.lines.append("extern %s;" % prototype)
+            # what repair.py calls instead in the calls that aren't asked about, so that they get no type
             self.lines.append("extern void *__other_%s ();" % name)
 
     def announce(self, entry):

@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""usage: c-reconstruct-srcallocs BINARY OBJALLOCS SOURCE_DIR
+
+Works out what the allocating calls of a C binary allocate, from its debug info and its source, for a binary that is already built.
+OBJALLOCS has what objdumpallocs says of it, with the binary's path and a tab before each line. The source-level lines that are known
+already come from standard input: calls in the files that they name are left alone. The output is such lines for the calls that
+have a type. LIBALLOCS_ALLOC_FNS names more allocation functions, as for allocscc.
+
+The modules are in ../reconstruct, in the order in which a call goes through them:
+- which calls there are, and in which function and line: binary, debuginfo, landmarks (is the source's function the binary's?)
+- the files that were compiled and the macros that hold in them: source, includes, expressions, macros, gcc, definitions (what all
+  definitions of a macro say, if it isn't known which one holds)
+- C that CIL can parse, made from the function: tokens, repair
+- one answer from all readings of the source that are possible, by way of all of these: answer"""
+
+import multiprocessing, os, pickle, signal, subprocess, sys, tempfile, time
+from collections import deque
+from multiprocessing.connection import wait
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "../reconstruct"))
+from answer import Answer, Dumpallocs, UnitReader, read_object_call
+from binary import Binary, NotX86_64
+from debuginfo import DebugInfo, NoDebugInfo
+from includes import SourceTree, Unreadable
+
+NAME = "c-reconstruct-srcallocs"
+PROCESSES = min(8, len(os.sched_getaffinity(0)))
+CALLS_PER_PROCESS = 4           # of units with more, several processes do a part
+CALL_TIME_LIMIT = 900           # seconds
+KILL_TIME_LIMIT = 2
+STOP_SIGNALS = signal.SIGINT, signal.SIGTERM, signal.SIGHUP
+FORKING = multiprocessing.get_context("fork")
+
+
+def say(text):
+    # it may quote the source
+    print(NAME + ": " + "".join(c if c.isprintable() else "?" for c in text), file=sys.stderr)
+
+
+def unread(error):
+    """The Answer if this went wrong."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        reason = "%s took longer than %d s" % (os.path.basename(error.cmd[0]), error.timeout)
+    else:
+        reason = str(error) if isinstance(error, Unreadable) else "%s: %s" % (type(error).__name__, error)
+    return Answer((), reason, is_read=False)
+
+
+class Results:
+    """The answers for each source line. A line has a type only if all of its calls in the binary have the same."""
+
+    def __init__(self, known_files):
+        self.known_files, self.answers = known_files, {}
+
+    def add(self, call, answer):
+        if call.file not in self.known_files:
+            self.answers.setdefault((call.file, call.line), []).append(answer)
+
+    def write(self, gives_reasons):
+        typed = untyped = failed = 0
+        for (file, line), answers in sorted(self.answers.items()):
+            reasons = sorted(answer.reason for answer in answers if not answer.is_read)
+            if reasons:
+                failed += 1
+                if gives_reasons:
+                    say("%s:%d: %s" % (file, line, reasons[0]))
+            elif not answers[0].allocations or any(answer.types() != answers[0].types() for answer in answers):
+                untyped += 1
+            else:
+                typed += 1
+                # made-up structs that are the same can have different names
+                allocations = {callee: (type_, flag) for answer in answers for callee, type_, flag in answer.allocations}
+                for callee, (type_, flag) in sorted(allocations.items()):
+                    print(file, line, line, callee, type_, flag, sep="\t")
+        say("%d source lines typed, %d without a type, %d could not be read" % (typed, untyped, failed))
+
+
+class Job:
+    """Calls of one unit. source_calls: those that are left to answer, once it is known which calls allocate."""
+
+    def __init__(self, object_calls, source_calls=None):
+        self.object_calls, self.source_calls = object_calls, source_calls
+
+
+class Worker:
+    """A process that does a Job. Its tools are in its process group, and killed with it.
+
+    It first sends (source calls, [(object call, Answer)] for those that it can't tell about), if the job doesn't have them yet. Then it
+    sends (Answer or None, whether it goes on) for each source call. None is for one that turns out not to allocate."""
+
+    def __init__(self, job, info, tree, folder, known_files):
+        self.job, self.is_done = job, False
+        self.connection, sender = FORKING.Pipe(duplex=False)
+        self.process = FORKING.Process(target=work, args=(sender, job, info, tree, folder, known_files))
+        self.process.start()
+        try:
+            os.setpgid(self.process.pid, self.process.pid)
+        except (ProcessLookupError, PermissionError):
+            pass
+        sender.close()
+        self.set_deadline()
+
+    def set_deadline(self):
+        self.deadline = time.monotonic() + CALL_TIME_LIMIT
+
+    def receive(self, results, waiting):
+        """Takes one message. Puts what the process leaves to others first in the waiting jobs."""
+        self.set_deadline()
+        try:
+            message = self.connection.recv()
+        except (EOFError, OSError, pickle.UnpicklingError):
+            self.is_done = True
+            self.fail(results, "the process that read it died")
+            return
+        if self.job.source_calls is None:
+            calls, failures = message
+            self.job.source_calls = deque(calls[:CALLS_PER_PROCESS])
+            waiting.extendleft(Job(self.job.object_calls, deque(calls[i:i + CALLS_PER_PROCESS]))
+                for i in range(CALLS_PER_PROCESS, len(calls), CALLS_PER_PROCESS))
+            for call, answer in failures:
+                results.add(call, answer)
+        else:
+            answer, goes_on = message
+            call = self.job.source_calls.popleft()
+            if answer:
+                results.add(call, answer)
+            self.is_done = not goes_on
+        self.is_done = self.is_done or not self.job.source_calls
+
+    def fail(self, results, reason):
+        """What the process was doing comes to nothing."""
+        failed = self.job.object_calls
+        if self.job.source_calls is not None:
+            failed = [self.job.source_calls.popleft()]
+        for call in failed:
+            results.add(call, Answer((), reason, is_read=False))
+
+    def stop(self):
+        group = self.process.pid
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.process.join()
+        self.connection.close()
+        limit = time.monotonic() + KILL_TIME_LIMIT
+        while time.monotonic() < limit:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.01)
+
+
+def work(connection, job, info, tree, folder, known_files):
+    os.setpgid(0, 0)
+    for number in STOP_SIGNALS:
+        signal.signal(number, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+    calls = job.source_calls
+    try:
+        unit = info.unit_at(job.object_calls[0].return_address - 1)
+        reader = UnitReader(info, unit, tree, Dumpallocs(tempfile.mkdtemp(dir=folder)))
+    except Exception as error:
+        if calls is None:
+            connection.send(([], [(call, unread(error)) for call in job.object_calls]))
+        return
+    if calls is None:
+        calls, failures = reader.source_calls(job.object_calls)
+        calls = [call for call in calls if call.file not in known_files]
+        connection.send((calls, [(call, unread(error)) for call, error in failures]))
+    for call in list(calls)[:CALLS_PER_PROCESS]:
+        goes_on = True
+        try:
+            answer = reader.answer(call)
+        except Exception as error:
+            # what a tool that was stopped has started may still run
+            answer, goes_on = unread(error), not isinstance(error, subprocess.TimeoutExpired)
+        connection.send((answer, goes_on))
+        if not goes_on:
+            return
+
+
+def do_jobs(jobs, results, start):
+    waiting, workers = deque(jobs), {}
+    try:
+        while waiting or workers:
+            while waiting and len(workers) < PROCESSES:
+                signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+                worker = start(waiting.popleft())
+                workers[worker.connection] = worker
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+            first_deadline = min(worker.deadline for worker in workers.values())
+            for connection in wait(list(workers), max(0, first_deadline - time.monotonic())):
+                workers[connection].receive(results, waiting)
+            for worker in list(workers.values()):
+                if not worker.is_done and worker.deadline <= time.monotonic():
+                    worker.is_done = True
+                    worker.fail(results, "took longer than %d s" % CALL_TIME_LIMIT)
+                if worker.is_done:
+                    worker.stop()
+                    del workers[worker.connection]
+                    if worker.job.source_calls:
+                        waiting.append(worker.job)
+    finally:
+        for worker in workers.values():
+            worker.stop()
+
+
+def find_jobs(object_calls, info, results):
+    """A Job for each C unit with calls."""
+    calls = {}
+    for call in object_calls:
+        sequence = info.sequence_at(call.return_address - 1)
+        if not sequence and call.is_certain():
+            results.add(call, Answer((), "the debug info doesn't say which function it is in", is_read=False))
+        elif sequence and sequence[0] in info.unit_offsets:
+            calls.setdefault(sequence[0], []).append(call)
+        # else nothing shows that it allocates, or it is in another language, or DebugInfo has warned about the unit
+    return [Job(calls[table]) for table in sorted(calls, key=lambda table: -len(calls[table]))]
+
+
+def stop(number, _):
+    for other in STOP_SIGNALS:
+        signal.signal(other, signal.SIG_IGN)
+    sys.exit(128 + number)
+
+
+def main():
+    if len(sys.argv) != 4:
+        sys.exit(__doc__.split("\n")[0])
+    binary, object_calls_path, source_dir = sys.argv[1:]
+    for number in STOP_SIGNALS:
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, stop)
+    for stream in sys.stdin, sys.stdout:
+        stream.reconfigure(encoding="utf-8", errors="surrogateescape")
+    if not os.path.isdir(source_dir):
+        sys.exit("%s: no such source directory: %s" % (NAME, source_dir))
+    with open(object_calls_path, encoding="utf-8", errors="surrogateescape") as file:
+        object_calls = [read_object_call(line) for line in file]
+    if None in object_calls:
+        say("warning: %d lines of %s make no sense and are left out (was it built in a directory with a space in its name?)"
+            % (object_calls.count(None), object_calls_path))
+    # a call without a source line can't be given a type
+    object_calls = [call for call in object_calls if call and call.file != "??" and is_same(call.binary, binary)]
+    known_files = {line.split("\t")[0] for line in sys.stdin}
+    results = Results(known_files)
+    try:
+        code = Binary(binary)
+    except NotX86_64:
+        sys.exit("%s: %s isn't a 64-bit x86 binary, and CIL has only the type sizes of those" % (NAME, binary))
+    except OSError as error:
+        sys.exit("%s: %s" % (NAME, error))
+    object_calls = [call._replace(target=code.target(call.return_address)) for call in object_calls]
+    try:
+        info = DebugInfo(binary)
+    except NoDebugInfo:
+        sys.exit("%s: no debug info for %s" % (NAME, binary))
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit("%s: can't read the debug info of %s: %s" % (NAME, binary, error))
+    with tempfile.TemporaryDirectory(prefix=NAME + "-") as folder:
+        cil = Dumpallocs(folder).program
+        if not os.access(cil, os.X_OK):
+            sys.exit("%s: can't run %s" % (NAME, cil))
+        tree = SourceTree(source_dir, folder)
+        tree.paths_by_name      # once for all processes
+        do_jobs(find_jobs(object_calls, info, results), results, lambda job: Worker(job, info, tree, folder, known_files))
+    results.write(gives_reasons=not info.went_through_dwz)
+
+
+def is_same(path, other):
+    return os.path.realpath(path) == os.path.realpath(other)
+
+
+if __name__ == "__main__":
+    main()

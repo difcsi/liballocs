@@ -8,23 +8,40 @@ COMMENT_OR_LITERAL = re.compile(r"/\*.*?\*/|//[^\n]*|" + LITERAL.pattern, re.S)
 DIRECTIVE = re.compile(r"^[ \t\f\0]*#((?:[^\n]*\\\n)*[^\n]*)", re.M)
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*", re.A)
 DEFINITION = re.compile(r"([A-Za-z_]\w*)(?:\(([^)]*)\))?\s*(.*)", re.A | re.S)
-PASTE = re.compile(r"\w+(?:\s*##\s*\w+)+", re.A)
 PARAMETERS_THEN_DECLARATION = re.compile(r"\w\s*\([\w\s,]*\)\s*[A-Za-z_]")
 
 
 def find(name, comp_dir, root):
-    """The path of a source file that the debug info names, or None. It is the longest ending of the name that exists in root."""
+    """The path of a source file that the debug info names, or None. It is the longest ending of the name that exists in root.
+
+    The file name alone is enough only in the tree that the unit was built in: elsewhere it can be another file's."""
     if not name.startswith(comp_dir + "/"):
         name = os.path.join(comp_dir, name)
     parts = os.path.normpath(name).split("/")
     if parts[0] == "..":
         return None
-    real_root = os.path.realpath(root)
-    for i in range(len(parts)):
+    shortest = 1 if is_in_build_tree("/".join(parts), comp_dir, root) else 2
+    for i in range(len(parts) - shortest + 1):
         path = os.path.join(root, *parts[i:])
-        if os.path.isfile(path) and os.path.commonpath([real_root, os.path.realpath(path)]) == real_root:
+        if is_file_in(path, root):
             return path
     return None
+
+
+def is_in_build_tree(name, comp_dir, root):
+    """The build tree is what root stands for: the build directory without its longest ending that exists in root."""
+    if not os.path.isabs(name) or not os.path.isabs(comp_dir):
+        return not os.path.isabs(name)
+    parts = os.path.normpath(comp_dir).split("/")
+    endings = (i for i in range(1, len(parts)) if os.path.isdir(os.path.join(root, *parts[i:])))
+    tree = "/".join(parts[:next(endings, len(parts))]) or "/"
+    return os.path.commonpath([name, tree]) == tree
+
+
+def is_file_in(path, root):
+    """Whether this is a file in root, also after following links."""
+    real_root = os.path.realpath(root)
+    return os.path.isfile(path) and os.path.commonpath([real_root, os.path.realpath(path)]) == real_root
 
 
 def separate(text):
@@ -48,7 +65,12 @@ def blank_literals(code):
 
 
 def cut(text, line):
-    """The block in braces at top level that this line is in, normally a function, as (first line, header, body)."""
+    """The first block in braces at top level that this line is in, normally a function, as (first line, header, body)."""
+    return next(blocks_at(text, line), None)
+
+
+def blocks_at(text, line):
+    """The blocks in braces at top level that this line is in, each as (first line, header, body)."""
     code = blank_literals(separate(text)[0])
     depth = start = opened = 0
     earlier = []    # where the declarations since the last block start
@@ -73,19 +95,8 @@ def cut(text, line):
             if depth == 0:
                 if code.count("\n", 0, opened) < line <= code.count("\n", 0, at) + 1:
                     start += len(code[start:]) - len(code[start:].lstrip())
-                    return code.count("\n", 0, start) + 1, text[start:opened], text[opened:at + 1]
+                    yield code.count("\n", 0, start) + 1, text[start:opened], text[opened:at + 1]
                 start, earlier = at + 1, []
-    return None
-
-
-def stands_at(text, name, line):
-    """Whether the code on this line has the name, or a macro that the text defines and that could make it."""
-    code, directives = separate(text)
-    lines = blank_literals(code).split("\n")
-    if not 1 <= line <= len(lines):
-        return False
-    words = set(IDENTIFIER.findall(lines[line - 1]))
-    return name in words or can_make(macros_in(directives), words, name)
 
 
 def definition(text):
@@ -102,23 +113,6 @@ def macros_in(directives):
         if found:
             macros.setdefault(found[0], []).append(found[1:])
     return macros
-
-
-def can_make(macros, words, name):
-    """Whether macros can turn one of the words into the name."""
-    reached, todo, pastes = set(words), list(words), []
-    while todo:
-        for parameters, replacement in macros.get(todo.pop(), ()):
-            parameters = set(IDENTIFIER.findall(parameters or ""))
-            new = set(IDENTIFIER.findall(blank_literals(replacement))) - parameters - reached
-            reached |= new
-            todo += new
-            pastes += [(parameters, re.split(r"\s*##\s*", paste)) for paste in PASTE.findall(replacement)]
-    if name in reached:
-        return True
-    argument = "(?:%s)" % "|".join(reached)
-    return any(re.fullmatch("".join(argument if piece in parameters else piece for piece in pieces), name)
-        for parameters, pieces in pastes)
 
 
 class SourceFile:
