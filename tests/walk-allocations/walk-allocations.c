@@ -7,6 +7,13 @@
 
 static int in_data[4] = { 1, 2, 3, 4 };
 
+static __attribute__((noinline)) int *alloc_small(void)
+{
+	int *p = malloc(12 * sizeof (int));
+	__asm__ volatile ( "" : : : "memory" ); /* no tail call, so that the site is in here */
+	return p;
+}
+
 struct order_state
 {
 	void *last;
@@ -32,6 +39,7 @@ struct want
 	_Bool big;
 	unsigned n;
 	struct uniqtype *t;
+	const void *site;
 	size_t nbytes;
 	unsigned nelems;
 };
@@ -52,6 +60,7 @@ static int find_cb(struct big_allocation *maybe_the_allocation,
 		{
 			++w->n;
 			w->t = t;
+			w->site = allocsite;
 		}
 	}
 	return 0;
@@ -105,7 +114,7 @@ int main(void)
 
 	/* everything, depth first */
 	int *small[3];
-	for (int i = 0; i < 3; ++i) small[i] = malloc(12 * sizeof (int));
+	for (int i = 0; i < 3; ++i) small[i] = alloc_small();
 	int *big = malloc(50000 * sizeof (int));
 	int *volatile freed = malloc(12 * sizeof (int));
 	free(freed);
@@ -118,6 +127,7 @@ int main(void)
 		{ in_data, .nbytes = sizeof in_data },
 		{ NULL }
 	};
+	assert(__liballocs_get_alloc_type(small[0]));
 	assert(0 == __liballocs_walk_allocations_df(&top, find_cb, w));
 	for (int i = 0; i < 3; ++i)
 	{
@@ -125,6 +135,7 @@ int main(void)
 		assert(w[i].t);
 		assert(w[i].nelems == 12);
 	}
+	assert(w[0].site && w[0].site == w[1].site);
 	assert(w[3].n == 1);
 	assert(w[3].t);
 	assert(w[3].nelems == 50000);

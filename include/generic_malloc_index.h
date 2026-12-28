@@ -871,8 +871,13 @@ int __generic_malloc_walk_allocations(struct allocator *a, sizefn_t *sizefn,
 		{
 			struct uniqtype *t = NULL;
 			void *site = NULL;
+			allocsite_id_t known_id = INSERT_IS_WITH_TYPE((&batch[i].ins))
+				? batch[i].ins.with_type.alloc_site_id : (allocsite_id_t) -1;
 			/* This may write to the insert, so it gets our copy. */
 			__liballocs_extract_and_output_alloc_site_and_type(&batch[i].ins, &t, &site);
+			if ((char*) site < MINIMUM_USER_ADDRESS) site = NULL;
+			if (!site && known_id != (allocsite_id_t) -1)
+				site = (void*) __liballocs_allocsite_by_id(known_id & 0x7fff);
 			struct alloc_tree_link link = {
 				.container = { pos->base, pos->bigalloc_or_uniqtype },
 				.containee_coord = 1 + batch[i].bit_idx,
