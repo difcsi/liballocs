@@ -360,6 +360,10 @@ struct allocator
 	ALLOC_REFLECTIVE_API(__allocmeta_fun_ptr, __allocmeta_fun_arg)
 	/* Put the base API last, because it's least likely to take non-NULL values. */
 	ALLOC_BASE_API(__allocmeta_fun_ptr, __allocmeta_fun_arg)
+	/* Called on the suballocator when one of its arenas loses a range, but not
+	 * when its suballocator_private goes too. Optional. The pageindex lock is
+	 * held, so it must not take a lock under which we get called. */
+	void (*arena_lost_range)(struct big_allocation *arena, const void *begin, const void *end);
 };
 
 /* Declare the top-level functions. FIXME: many of these are not defined

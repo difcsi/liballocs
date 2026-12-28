@@ -51,7 +51,7 @@ extern int __currently_allocating;
 //void *__private_free(void *);
 #define __liballocs_private_free __private_free
 //void __free_arena_bitmap_and_info(void *info);
-#define __liballocs_free_arena_bitmap_and_info __free_arena_bitmap_and_info
+#define __liballocs_free_arena_bitmap_info __free_arena_bitmap_and_info
 #define __liballocs_extract_and_output_alloc_site_and_type extract_and_output_alloc_site_and_type
 #else
 /* When building stubs for execution outside the liballocs DSO, e.g.
@@ -275,7 +275,7 @@ static inline struct arena_bitmap_info *ensure_arena_has_info(struct big_allocat
 	{
 		struct arena_bitmap_info *info;
 		arena->suballocator_private = info = __liballocs_private_malloc(sizeof (*info));
-		arena->suballocator_private_free = __liballocs_free_arena_bitmap_and_info;
+		arena->suballocator_private_free = __liballocs_free_arena_bitmap_info;
 		info->nwords = 0;
 		info->bitmap = NULL;
 		/* Mutex is recursive only because assertion failures sometimes want to do
@@ -303,7 +303,8 @@ static inline void ensure_has_bitmap_to(struct allocator *a,
 		struct arena_bitmap_info *info,
 		void *end)
 {
-	/* Assert the beginning hasn't changed. */
+	/* The beginning may have moved up, never down: an arena that lost its beginning
+	 * keeps its info, and one that was split shares it with its other part. */
 	/* FIXME: I think bigallocs can grow at the beginning as well as at the end.
 	 * That would really screw up our bitmap. Figure out whether that could affect us...
 	 * only some bigallocs, like mapping sequences maybe, can do this. */
@@ -312,7 +313,7 @@ static inline void ensure_has_bitmap_to(struct allocator *a,
 		/*arena*/ NULL, NULL);
 	assert(arena);
 	uintptr_t bitmap_base_addr = (uintptr_t)ROUND_DOWN_PTR(arena->begin, MALLOC_ALIGN*BITMAP_WORD_NBITS);
-	assert(bitmap_base_addr == (uintptr_t) info->bitmap_base_addr);
+	assert(bitmap_base_addr >= (uintptr_t) info->bitmap_base_addr);
 #endif
 	unsigned long total_words =
 		((uintptr_t)(ROUND_UP_PTR((char*)end, MALLOC_ALIGN*BITMAP_WORD_NBITS))
@@ -326,6 +327,26 @@ static inline void ensure_has_bitmap_to(struct allocator *a,
 		bzero(info->bitmap + info->nwords, (total_words - info->nwords) * sizeof (bitmap_word_t));
 		info->nwords = total_words;
 	}
+}
+
+/* Clear the bits of any chunks that were unmapped without being freed, or a new
+ * mapping there would inherit them. We can't take the info's lock (see struct
+ * allocator), but the bitmap moves only under the pageindex lock too, and no
+ * chunk outside the range has its bit in the words we clear. */
+static inline void __generic_malloc_arena_lost_range(struct big_allocation *arena,
+	const void *begin, const void *end)
+{
+	struct arena_bitmap_info *info = arena->suballocator_private;
+	const uintptr_t span = MALLOC_ALIGN * BITMAP_WORD_NBITS;
+	unsigned long first_word = (ROUND_UP((uintptr_t) begin, span)
+		- (uintptr_t) info->bitmap_base_addr) / span;
+	/* No other arena has bits in the last word of ours. */
+	uintptr_t limit = (end == arena->end) ? ROUND_UP((uintptr_t) end, span)
+		: ROUND_DOWN((uintptr_t) end, span);
+	unsigned long limit_word = (limit - (uintptr_t) info->bitmap_base_addr) / span;
+	if (limit_word > info->nwords) limit_word = info->nwords;
+	if (first_word < limit_word) bzero(info->bitmap + first_word,
+		(limit_word - first_word) * sizeof (bitmap_word_t));
 }
 
 static inline struct insert *__generic_malloc_index_insert(
@@ -348,7 +369,7 @@ static inline struct insert *__generic_malloc_index_insert(
 	struct big_allocation *arena = __lookup_bigalloc_under_by_suballocator(
 		allocptr, /*arena->suballocator*/ a,
 		/*arena*/ NULL, NULL);
-	assert(info->bitmap_base_addr == ROUND_DOWN_PTR(arena->begin, MALLOC_ALIGN*BITMAP_WORD_NBITS)); // start of coverage (not of bitmap)
+	assert((uintptr_t) info->bitmap_base_addr <= (uintptr_t) arena->begin); // start of coverage (not of bitmap)
 	void *bitmap_end_addr = (void*)((uintptr_t) info->bitmap_base_addr +       // limit of coverage
 		((struct arena_bitmap_info *) arena->suballocator_private)->nwords * MALLOC_ALIGN * BITMAP_WORD_NBITS);
 	assert((uintptr_t) allocptr <= (uintptr_t) bitmap_end_addr);
@@ -491,7 +512,7 @@ static inline void __generic_malloc_index_delete(struct allocator *a,
 		a,
 		/*arena*/ NULL, NULL);
 	/* The address *must* be in our tracked range. Assert this. */
-	assert(info->bitmap_base_addr == ROUND_DOWN_PTR(arena->begin, MALLOC_ALIGN*BITMAP_WORD_NBITS));
+	assert((uintptr_t) info->bitmap_base_addr <= (uintptr_t) arena->begin);
 #endif
 	assert((uintptr_t) userptr >= (uintptr_t) info->bitmap_base_addr);
 	bitmap_clear_l(bitmap, ((uintptr_t) userptr - (uintptr_t) info->bitmap_base_addr)
@@ -570,18 +591,20 @@ struct insert *__generic_malloc_index_reinsert_after_resize(
 
 static inline
 struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
-	void *mem, void **out_object_start, size_t *out_object_size, void **ignored,
+	void *arena_begin, void *mem, void **out_object_start, size_t *out_object_size, void **ignored,
 	sizefn_t *sizefn)
 {
 	struct insert *found_ins = NULL;  //lookup(arena, mem, &l01_object_start);
 	unsigned long nbits_hidden = 0;
 	void *object_start = NULL;
-	unsigned start_idx;
-	unsigned long found_bitidx;
+	unsigned long start_idx;
+	unsigned long found_bitidx = (unsigned long) -1;
 
-	if (!info) return NULL;
+	if (!info || (uintptr_t) mem < (uintptr_t) arena_begin) return NULL;
 
 	start_idx = ((uintptr_t) mem - (uintptr_t) info->bitmap_base_addr) / MALLOC_ALIGN;
+	/* The bitmap may begin below our arena, but what is there isn't ours. */
+	void *fake_bitmap_base_addr = ROUND_DOWN_PTR(arena_begin, MALLOC_ALIGN*BITMAP_WORD_NBITS);
 	/* OPTIMISATION: exploit the maximum object size,
 	 * to set a "fake" bitmap base address that serves as the maximum
 	 * extent of the search. In effect, the earlier part of the bitmap is "hidden"
@@ -589,18 +612,23 @@ struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
 	 * higher base address to bitmap_rfind_first_set_leq_l. */
 #ifdef NDEBUG
 	{
-		void *fake_bitmap_base_addr = ROUND_DOWN_PTR((uintptr_t) mem -
+		void *lowest_candidate = ROUND_DOWN_PTR((uintptr_t) mem -
 			(uintptr_t) info->biggest_unpromoted_object, MALLOC_ALIGN*BITMAP_WORD_NBITS);
-		if ((uintptr_t) fake_bitmap_base_addr > (uintptr_t) info->bitmap_base_addr)
+		if ((uintptr_t) lowest_candidate > (uintptr_t) fake_bitmap_base_addr)
 		{
-			nbits_hidden = BITMAP_WORD_NBITS *
-				(((uintptr_t) fake_bitmap_base_addr - (uintptr_t) info->bitmap_base_addr) /
-				(MALLOC_ALIGN * BITMAP_WORD_NBITS));
+			fake_bitmap_base_addr = lowest_candidate;
 		}
 	}
 #endif
+	if ((uintptr_t) fake_bitmap_base_addr > (uintptr_t) info->bitmap_base_addr)
+	{
+		nbits_hidden = BITMAP_WORD_NBITS *
+			(((uintptr_t) fake_bitmap_base_addr - (uintptr_t) info->bitmap_base_addr) /
+			(MALLOC_ALIGN * BITMAP_WORD_NBITS));
+	}
 	assert(nbits_hidden % BITMAP_WORD_NBITS == 0);
-	found_bitidx = bitmap_rfind_first_set_leq_l(
+	/* The bitmap may end below our arena, too. */
+	if (start_idx < info->nwords * BITMAP_WORD_NBITS) found_bitidx = bitmap_rfind_first_set_leq_l(
 		info->bitmap + (nbits_hidden / BITMAP_WORD_NBITS),
 		info->bitmap + info->nwords,
 		start_idx - nbits_hidden, NULL);
@@ -618,6 +646,23 @@ struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
 	}
 	assert(!found_ins || INSERT_DESCRIBES_OBJECT(found_ins));
 	return found_ins;
+}
+
+static inline
+struct insert *lookup_object_info_for_userptr(struct allocator *a,
+	void *mem, void **out_object_start, size_t *out_object_size, void **ignored,
+	sizefn_t *sizefn)
+{
+#ifndef NO_BIGALLOCS
+	struct big_allocation *arena = arena_for_userptr(a, mem);
+	struct arena_bitmap_info *info = arena->suballocator_private;
+	void *arena_begin = arena->begin;
+#else
+	struct arena_bitmap_info *info = arena_info_for_userptr(a, mem);
+	void *arena_begin = info ? info->bitmap_base_addr : NULL;
+#endif
+	return lookup_object_info_via_bitmap(info, arena_begin,
+		mem, out_object_start, out_object_size, ignored, sizefn);
 }
 
 /* A client-friendly lookup function. */
@@ -643,7 +688,7 @@ struct insert *lookup_object_info(struct big_allocation *arena,
 	ensure_has_bitmap_to(a, info, arena->end);
 	assert(info->bitmap_base_addr == ROUND_DOWN_PTR(arena->begin, MALLOC_ALIGN*BITMAP_WORD_NBITS));
 #endif
-	return lookup_object_info_via_bitmap(arena_info_for_userptr(arena->suballocator, mem),
+	return lookup_object_info_for_userptr(arena->suballocator,
 		mem, out_object_start, out_object_size, ignored, sizefn);
 }
 
@@ -678,7 +723,7 @@ liballocs_err_t __generic_malloc_get_info(struct allocator *a, sizefn_t *sizefn,
 	else
 	{
 		size_t alloc_usable_chunksize = 0;
-		heap_info = lookup_object_info_via_bitmap(arena_info_for_userptr(a, obj),
+		heap_info = lookup_object_info_for_userptr(a,
 			obj, &base, &alloc_usable_chunksize, NULL, sizefn);
 		if (!heap_info)
 		{
