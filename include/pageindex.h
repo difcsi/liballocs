@@ -84,10 +84,10 @@ typedef uint16_t bigalloc_num_t;
 // FIXME: protected stuff should be in private header only. This is now a public header.
 // If I didn't want that (good arguments for a single <allocs.h>), then some refactoring to do.
 #ifdef IN_LIBALLOCS_DSO
-extern bigalloc_num_t *pageindex __attribute__((weak));
-#endif
+#define pageindex __liballocs_pageindex
+extern bigalloc_num_t *__liballocs_pageindex __attribute__((weak,visibility("protected")));
+#elif defined(__PIC__) || defined(__code_model_large__)
 /* See comment in liballocs.h. Copy relocations against __liballocs_pageindex are bad. */
-#if defined(__PIC__) || defined(__code_model_large__)
 extern bigalloc_num_t *__liballocs_pageindex __attribute__((weak));
 #endif
 enum object_memory_kind __liballocs_get_memory_kind(const void *obj) __attribute__((visibility("protected")));
@@ -207,6 +207,7 @@ __liballocs_infer_allocator(void *obj, struct big_allocation *maybe_the_allocati
 	return a;
 }
 
+#if defined(__PIC__) || defined(__code_model_large__) /* BIDX uses __liballocs_big_allocations */
 inline
 struct allocator *__liballocs_leaf_allocator_for(const void *obj,
 	struct big_allocation **out_bigalloc)
@@ -281,5 +282,9 @@ struct allocator *__liballocs_leaf_allocator_for(const void *obj,
 	}
 	return deepest->allocated_by;
 }
+#else
+struct allocator *__liballocs_leaf_allocator_for(const void *obj,
+	struct big_allocation **out_bigalloc);
+#endif
 
 #endif

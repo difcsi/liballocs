@@ -171,7 +171,6 @@ void __liballocs_sanity_check_bigalloc(struct big_allocation *b) __attribute__((
 #define SANITY_CHECK_BIGALLOC(b) sanity_check_bigalloc((b)) 
 
 bigalloc_num_t *pageindex __attribute__((visibility("protected")));
-extern bigalloc_num_t *__liballocs_pageindex __attribute__((alias("pageindex")));
 
 static void memset_bigalloc(bigalloc_num_t *begin, bigalloc_num_t num, 
 	bigalloc_num_t old_num, size_t n)

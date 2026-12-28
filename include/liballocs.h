@@ -255,7 +255,10 @@ __liballocs_ensure_init(void)
  * and a gap in the middle, the leaf allocator for an address
  * in the gap is that of the malloc *arena*, so probably mmap.  */
 
-inline struct allocator *__liballocs_leaf_allocator_for(const void *obj, 
+#if defined(__PIC__) || defined(__code_model_large__) /* see note below! */
+inline
+#endif
+struct allocator *__liballocs_leaf_allocator_for(const void *obj, 
 	struct big_allocation **out_bigalloc);
 
 /* The "page-leaf allocator" for an address
