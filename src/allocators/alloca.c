@@ -274,6 +274,9 @@ void __alloca_allocator_notify(void *new_userchunkaddr,
 	{
 		b->suballocator_private = __private_malloc(sizeof (struct arena_bitmap_info));
 		bzero(b->suballocator_private, sizeof (struct arena_bitmap_info));
+		((struct arena_bitmap_info *) b->suballocator_private)->mutex
+			= (pthread_mutex_t) PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+		__liballocs_add_arena_bitmap_info(b->suballocator_private);
 		b->suballocator_private_free = __free_arena_bitmap_and_info;
 		// we leave allocating the actual bitmap to the realloc step, below
 	}
