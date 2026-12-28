@@ -447,7 +447,7 @@ void *emulated_sbrk(long int n) { return (void*)-1; }
 void *__liballocs_private_realloc(void*, size_t);
 void __liballocs_private_free(void *);
 
-void __liballocs_free_arena_bitmap_and_info(void *info  /* really struct arena_bitmap_info * */);
+void __liballocs_free_arena_bitmap_info(void *info  /* really struct arena_bitmap_info * */);
 
 unsigned long __liballocs_aborted_stack __attribute__((visibility("hidden")));;
 unsigned long __liballocs_aborted_static __attribute__((visibility("hidden")));;
@@ -471,7 +471,7 @@ void *__liballocs_private_malloc(size_t sz)
 { return NULL; }
 void *__liballocs_private_realloc(void *ptr, size_t sz)
 { return NULL; }
-void __liballocs_free_arena_bitmap_and_info(void *info)
+void __liballocs_free_arena_bitmap_info(void *info)
 {}
 void __liballocs_uncache_all(const void *allocptr, unsigned long size)
 {}
