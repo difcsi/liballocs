@@ -182,11 +182,6 @@ struct addrlist
 	unsigned allocsz;
 	void **addrs;
 };
-struct frame_uniqtype_and_offset
-{
-	struct uniqtype *u;
-	unsigned o;
-};
 
 #define META_OBJ_SUFFIX "-meta.so"
 #define MAX_EARLY_LIBS 512 /* as in librunt, which owns the array */

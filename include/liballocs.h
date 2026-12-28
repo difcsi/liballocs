@@ -755,6 +755,17 @@ __liballocs_get_inner_type(void *obj, unsigned skip_at_bottom);
 struct allocator *
 __liballocs_get_leaf_allocator(void *obj);
 
+/* The type of the stack frame of the code at pc, and how far below the frame
+ * base (the caller's sp) it starts. This is for callers that walk the stack
+ * themselves, e.g. a debugger. u is NULL if we have no type. */
+struct frame_uniqtype_and_offset
+{
+	struct uniqtype *u;
+	unsigned o;
+};
+struct frame_uniqtype_and_offset
+__liballocs_pc_to_frame_uniqtype(const void *pc);
+
 struct mapping_entry
 {
 	void *begin;

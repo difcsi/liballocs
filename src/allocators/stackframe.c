@@ -36,9 +36,6 @@ struct allocator __stackframe_allocator = {
 static _Bool trying_to_initialize;
 static _Bool initialized;
 
-static struct frame_uniqtype_and_offset
-pc_to_frame_uniqtype(const void *addr);
-
 void ( __attribute__((constructor(101))) __stackframe_allocator_init)(void)
 {
 	if (!initialized && !trying_to_initialize)
@@ -303,7 +300,7 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 		// (if our target address is *lower* than sp, we'll abandon the walk, below)
 
 		// 1. get the frame uniqtype for frame_ip
-		struct frame_uniqtype_and_offset s = pc_to_frame_uniqtype((void *) ip);
+		struct frame_uniqtype_and_offset s = __liballocs_pc_to_frame_uniqtype((void *) ip);
 		struct uniqtype *frame_desc = s.u;
 		if (!frame_desc)
 		{
@@ -370,8 +367,8 @@ void init_frames_info(struct allocs_file_metadata *file)
 	}
 }
 
-static struct frame_uniqtype_and_offset
-pc_to_frame_uniqtype(const void *addr)
+struct frame_uniqtype_and_offset
+__liballocs_pc_to_frame_uniqtype(const void *addr)
 {
 	/* First find the file. */
 	struct big_allocation *file_b = __lookup_bigalloc_from_root(addr,

@@ -163,6 +163,7 @@ no-unbind-self \
 sloppy-dumptypes \
 section-group \
 simple-multi-alloc \
+gdb-commands \
 simple-client \
 nopreload-alloca \
 uniqtype-make-precise \

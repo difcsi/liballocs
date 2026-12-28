@@ -22,12 +22,22 @@ without gdb attached, but set the environment variable
 LIBALLOCS_DELAY_STARTUP=10, then use `gdb -p` to attach.
 
 - Remember that liballocs can help you understand what is in memory during
-debugging. For some memory address 0x123456789, print pageindex[0x123456] to
-get the index of the outermost big_allocation covering that page of memory.
-From there, navigate through the related big_allocation records (first_child,
-next_sib) as needed to understand what (or what liballocs thinks) is in memory
-at that location. (It would be nice to have some gdb macros to package this
-more nicely, but I have managed without so far.)
+debugging. In gdb, do `source /path/to/liballocs/tools/gdb/liballocs.py`. Then
+    whereis x         shows every allocation that contains x, innermost first
+    whatreallyis x    shows the type that liballocs has for x
+    whyis x           shows where x was allocated
+and whereisat, whatreallyisat and whyisat do the same for what a pointer points
+to. For example:
+    (gdb) whereis n[1].w[2]
+    #0  +16 in .w  double[4]
+    #1  +32 in [1]  node
+    #2  +80 in malloc chunk, 144 bytes, node[3], allocated at main+65
+    #3  +0x320 in brk
+    #4  memory mapping 0x55cc64da2000-0x55cc64dc9000 [heap]
+These call liballocs in the program, so they don't work on a core dump, nor in a
+thread that is stopped inside one of liballocs' locks. By hand, for an address
+0x123456789, print pageindex[0x123456] to get the index of the outermost
+big_allocation covering that page, and go on through first_child and next_sib.
 
 - Other super-common gdb commands: `info proc stat` (to get the process ID),
 `shell cat /proc/NNN/maps` to get the kernel's view of memory in process NNN,
