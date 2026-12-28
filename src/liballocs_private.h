@@ -94,6 +94,13 @@ static inline __attribute__((always_inline)) long own_syscall(long num, long arg
 	return ret;
 }
 
+/* A fork's child must not get a copy of liballocs that the allocation filesystem's thread was in the middle of. */
+void __liballocs_fs_before_fork(void) __attribute__((visibility("hidden")));
+void __liballocs_fs_after_fork(_Bool in_child) __attribute__((visibility("hidden")));
+void __liballocs_fs_notify_new_thread(void) __attribute__((visibility("hidden")));
+/* Around libc's fork. Gives what to pass to the other, in the parent only. */
+int __liballocs_fs_hide_thread(void) __attribute__((visibility("hidden")));
+void __liballocs_fs_unhide_thread(int old) __attribute__((visibility("hidden")));
 
 /* Not librunt's, whose buffer all threads share. This one lives until the end of the enclosing block. */
 #define realpath_quick(arg) realpath((arg), (char[4096]){0})

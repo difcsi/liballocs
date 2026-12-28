@@ -274,12 +274,27 @@ void *mmap64(void *addr, size_t length, int prot, int flags,
 static void *(*orig_mremap)(void *, size_t, size_t, int, ...);
 static sighandler_t (*orig_signal)(int, sighandler_t);
 static int (*orig_sigaction)(int, const struct __libc_sigaction *, struct __libc_sigaction *);
+static pid_t (*orig_fork)(void);
 __attribute__((constructor(101)))
 static void init_orig_fns(void)
 {
 	if (!orig_mremap) orig_mremap = dlsym(RTLD_NEXT, "mremap");
 	if (!orig_signal) orig_signal = fake_dlsym(RTLD_NEXT, "signal");
 	if (!orig_sigaction) orig_sigaction = fake_dlsym(RTLD_NEXT, "sigaction");
+	if (!orig_fork) orig_fork = fake_dlsym(RTLD_NEXT, "fork");
+}
+
+/* Its trapped system call would do, but a malloc's fork handler may take the malloc's lock before that. */
+pid_t fork(void)
+{
+	if (!orig_fork) orig_fork = fake_dlsym(RTLD_NEXT, "fork");
+	if (orig_fork == (void*) -1) abort();
+	__liballocs_fs_before_fork();
+	int hidden = __liballocs_fs_hide_thread();
+	pid_t ret = orig_fork();
+	if (ret != 0) __liballocs_fs_unhide_thread(hidden);
+	__liballocs_fs_after_fork(ret == 0);
+	return ret;
 }
 
 void *mremap(void *old_addr, size_t old_size, size_t new_size, int mremap_flags, ... /* void *new_address */)
