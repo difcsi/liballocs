@@ -464,7 +464,7 @@ struct allocator ALLOC_ALLOCATOR_NAME(allocator_namefrag) = { \
 	.ensure_big = ensure_big, \
 	.set_type = set_type, \
 	.free = (void (*)(struct allocated_chunk *)) free, \
-	.arena_reshaped = index_namefrag ## _arena_reshaped, \
+	.arena_lost_range = index_namefrag ## _arena_lost_range, \
 };
 
 #ifdef LIFETIME_POLICIES
