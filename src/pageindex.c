@@ -1309,8 +1309,29 @@ void __adjust_bigalloc_end(struct big_allocation *b, void *new_end)
 	}
 }
 
+static _Bool bigalloc_truncate_at_beginning(struct big_allocation *b, const void *new_begin);
+static _Bool bigalloc_truncate_at_end(struct big_allocation *b, const void *new_end);
+
+/* b is about to lose this range, which is at its beginning or its end. */
+static void remove_children_in_range(struct big_allocation *b, const void *begin, const void *end)
+{
+	struct big_allocation *child = BIDX(b->first_child);
+	while (child)
+	{
+		struct big_allocation *next_child = BIDX(child->next_sib);
+		if ((char*) child->end > (char*) begin && (char*) child->begin < (char*) end)
+		{
+			if ((char*) child->begin < (char*) begin) bigalloc_truncate_at_end(child, begin);
+			else if ((char*) child->end > (char*) end) bigalloc_truncate_at_beginning(child, end);
+			else bigalloc_del(child);
+		}
+		child = next_child;
+	}
+}
+
 static _Bool bigalloc_truncate_at_end(struct big_allocation *b, const void *new_end)
 {
+	remove_children_in_range(b, new_end, b->end);
 	const void *old_end = b->end;
 	b->end = (void*) new_end;
 	bigalloc_num_t parent_num = b->parent;
@@ -1339,12 +1360,9 @@ _Bool __liballocs_truncate_bigalloc_at_end(struct big_allocation *b, const void 
 	return ret;
 }
 
-__attribute__((visibility("protected")))
-_Bool __liballocs_truncate_bigalloc_at_beginning(struct big_allocation *b, const void *new_begin)
+static _Bool bigalloc_truncate_at_beginning(struct big_allocation *b, const void *new_begin)
 {
-	if (!pageindex) __pageindex_init();
-	int lock_ret;
-	BIG_LOCK
+	remove_children_in_range(b, b->begin, new_begin);
 	const void *old_begin = b->begin;
 	b->begin = (void*) new_begin;
 	bigalloc_num_t parent_num = b->parent;
@@ -1356,6 +1374,16 @@ _Bool __liballocs_truncate_bigalloc_at_beginning(struct big_allocation *b, const
 			          ROUND_UP((unsigned long) new_begin, PAGE_SIZE))
 	);
 	SANITY_CHECK_BIGALLOC(b);
+	return 1;
+}
+
+__attribute__((visibility("protected")))
+_Bool __liballocs_truncate_bigalloc_at_beginning(struct big_allocation *b, const void *new_begin)
+{
+	if (!pageindex) __pageindex_init();
+	int lock_ret;
+	BIG_LOCK
+	bigalloc_truncate_at_beginning(b, new_begin);
 	BIG_UNLOCK
 	/* Outside our lock, as for a split. */
 	if (b->suballocator_private && b->suballocator && b->suballocator->arena_reshaped)
