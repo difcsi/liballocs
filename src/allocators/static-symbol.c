@@ -424,6 +424,62 @@ static const char *get_name(void *obj, char *namebuf, size_t buflen)
 	}
 	return (ret > 0) ? namebuf : NULL;
 }
+static ElfW(Sym) *symtab_for_rec(union sym_or_reloc_rec *rec, struct allocs_file_metadata *file)
+{
+	return rec->is_reloc ? NULL
+		: (rec->sym.kind == REC_DYNSYM) ? file->m.dynsym
+		: (rec->sym.kind == REC_SYMTAB) ? file->m.symtab : file->extrasym;
+}
+const char *static_symbol_name(const void *addr, char *buf, size_t len)
+{
+	const char *ret = NULL;
+	__liballocs_lock();
+	struct big_allocation *b = __lookup_bigalloc_from_root(addr, &__static_segment_allocator, NULL);
+	struct allocs_file_metadata *file = b ? BIDX(b->parent)->allocator_private : NULL;
+	if (!file) goto out;
+	struct segment_metadata *segment = b->allocator_private;
+	uintptr_t vaddr = (uintptr_t) addr - file->m.l->l_addr;
+	union sym_or_reloc_rec *found = NULL;
+	unsigned lo = 0;
+	unsigned hi = segment->metavector ? segment->metavector_size / sizeof (union sym_or_reloc_rec) : 0;
+	while (lo < hi && !found)
+	{
+		unsigned mid = lo + (hi - lo) / 2;
+		unsigned i = mid;
+		/* We may lack a symbol table, and so these records' addresses. */
+		while (i < hi && !segment->metavector[i].is_reloc
+			&& !symtab_for_rec(&segment->metavector[i], file)) ++i;
+		uintptr_t i_vaddr = (i < hi) ? vaddr_from_rec(&segment->metavector[i], file) : (uintptr_t) -1;
+		if (i_vaddr == vaddr) found = &segment->metavector[i];
+		else if (i_vaddr < vaddr) lo = i + 1;
+		else hi = mid;
+	}
+	if (!found || found->is_reloc) goto out;
+	const char *strtab = NULL;
+	size_t strtab_size = 0;
+	switch (found->sym.kind)
+	{
+		case REC_DYNSYM:
+			strtab = (const char*) file->m.dynstr;
+			strtab_size = file->m.dynstr_end - file->m.dynstr;
+			break;
+		case REC_SYMTAB:
+			strtab = (const char*) file->m.strtab;
+			strtab_size = file->m.shdrs[file->m.strtabndx].sh_size;
+			break;
+		case REC_EXTRASYM:
+			strtab = (const char*) file->extrastr;
+			strtab_size = (size_t) -1;
+			break;
+	}
+	size_t name = symtab_for_rec(found, file)[found->sym.idx].st_name;
+	if (!strtab || !name || name >= strtab_size) goto out;
+	size_t max = strtab_size - name < len ? strtab_size - name : len;
+	if (snprintf(buf, len, "%.*s", (int) max, strtab + name) > 0) ret = buf;
+out:
+	__liballocs_unlock();
+	return ret;
+}
 static int walk_allocations(struct alloc_tree_pos *pos, walk_alloc_cb_t *cb, void *arg,
 	void *begin, void *end)
 {
@@ -453,9 +509,7 @@ static int walk_allocations(struct alloc_tree_pos *pos, walk_alloc_cb_t *cb, voi
 		for (; i_rec < nrecs && n < WALK_BATCH; ++i_rec)
 		{
 			union sym_or_reloc_rec *rec = &segment->metavector[i_rec];
-			ElfW(Sym) *symtab = rec->is_reloc ? NULL
-				: (rec->sym.kind == REC_DYNSYM) ? file->m.dynsym
-				: (rec->sym.kind == REC_SYMTAB) ? file->m.symtab : file->extrasym;
+			ElfW(Sym) *symtab = symtab_for_rec(rec, file);
 			if (!rec->is_reloc && !symtab) continue;
 			char *base = (char*) file->m.l->l_addr + vaddr_from_rec(rec, file);
 			if ((uintptr_t) base < (uintptr_t) begin) continue;

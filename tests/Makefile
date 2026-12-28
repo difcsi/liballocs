@@ -169,6 +169,7 @@ forward-decls \
 metavec-layout \
 packed-seq-walk \
 walk-allocations \
+allocfs \
 hello-via-wrapper \
 hello-environ \
 ifunc

@@ -125,6 +125,9 @@ int load_types_for_one_object(struct dl_phdr_info *, size_t, void *data);
 int load_and_init_allocsites_for_one_object(struct dl_phdr_info *, size_t, void *data);
 int link_stackaddr_and_static_allocs_for_one_object(struct dl_phdr_info *, size_t, void *data);
 void load_meta_objects_for_early_libs(void);
+struct file_metadata *__static_file_allocator_metadata_by_addr(const void *addr);
+/* The bare name of the symbol that starts at addr, cut if it is too long, or NULL. */
+const char *static_symbol_name(const void *addr, char *buf, size_t len) __attribute__((visibility("hidden")));
 extern void *(*orig_dlopen)(const char *, int);
 extern void *(*orig_memmove)(void *, const void *, unsigned long);
 /* We contain our own private malloc, and we wrap it using the linker 
@@ -264,6 +267,7 @@ static struct uniqtype *get_type(void *obj) \
 #define CALL_INSTR_LENGTH 5 /* FIXME: sysdep */
 
 extern void *__liballocs_rt_uniqtypes_obj;
+extern void *__liballocs_rt_uniqtypes_base; /* stays the same when libdlbind reloads it */
 extern ElfW(Sym) *__liballocs_rt_uniqtypes_dynsym;
 extern ElfW(Word) *__liballocs_rt_uniqtypes_gnu_hash;
 extern unsigned char *__liballocs_rt_uniqtypes_dynstr;
