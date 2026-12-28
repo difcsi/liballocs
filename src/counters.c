@@ -41,6 +41,15 @@ unsigned long __liballocs_aborted_unindexed_heap __attribute__((visibility("prot
 unsigned long __liballocs_aborted_unindexed_alloca __attribute__((visibility("hidden")));;
 unsigned long __liballocs_aborted_unrecognised_allocsite __attribute__((visibility("protected")));;
 
+static void *unrecognised_heap_alloc_site(unsigned i)
+{
+	__liballocs_lock();
+	void *site = i < __liballocs_unrecognised_heap_alloc_sites.count
+		? __liballocs_unrecognised_heap_alloc_sites.addrs[i] : NULL;
+	__liballocs_unlock();
+	return site;
+}
+
 __attribute__((visibility("hidden")))
 void print_exit_summary(void)
 {
@@ -62,14 +71,14 @@ void print_exit_summary(void)
 		fprintf(get_stream_err(), "queries aborted for unknown stackframes:   % 9ld\n", __liballocs_aborted_stack);
 		fprintf(get_stream_err(), "queries aborted for unknown static obj:    % 9ld\n", __liballocs_aborted_static);
 		fprintf(get_stream_err(), "====================================================\n");
-		for (unsigned i = 0; i < __liballocs_unrecognised_heap_alloc_sites.count; ++i)
+		void *site;
+		for (unsigned i = 0; (site = unrecognised_heap_alloc_site(i)); ++i)
 		{
 			if (i == 0)
 			{
 				fprintf(get_stream_err(), "Saw the following unrecognised heap alloc sites: \n");
 			}
-			fprintf(get_stream_err(), "%p (%s)\n", __liballocs_unrecognised_heap_alloc_sites.addrs[i], 
-					format_symbolic_address(__liballocs_unrecognised_heap_alloc_sites.addrs[i]));
+			fprintf(get_stream_err(), "%p (%s)\n", site, format_symbolic_address(site));
 		}
 	}
 	
