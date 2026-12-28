@@ -463,6 +463,13 @@ static void linear_malloc_index_insert(
 			compare_linear_mallocs);
 	}
 }
+static _Bool linear_malloc_index_contains(struct allocator *a, void *userptr)
+{
+	struct linear_malloc_rec *found = find_linear_malloc_rec(userptr,
+		linear_malloc->recs,
+		MAX_LINEAR_MALLOCS, linear_malloc->nrecs_used);
+	return found && found->addr == userptr;
+}
 static void linear_malloc_index_delete(struct allocator *a,
 	struct linear_malloc_index_instance *ignored,
 	void *userptr,
