@@ -528,6 +528,28 @@ class AllocsCompilerWrapper(CompilerWrapper):
                         % (stubs_pp, stubs_output))
                 return (stubs_bin, stubsLinkArgs)
             
+    def withoutWrappedDefsyms(self, args):
+        ret = []
+        afterDefsym = False
+        for arg in args:
+            if not arg.startswith("-Wl,"):
+                ret += [arg]
+                continue
+            kept = []
+            for linkerArg in arg.split(",")[1:]:
+                if afterDefsym:
+                    linkerArg = "--defsym=" + linkerArg
+                    afterDefsym = False
+                elif linkerArg in {"-defsym", "--defsym"}:
+                    afterDefsym = True
+                    continue
+                m = re.match("--?defsym=([^=]*)=", linkerArg)
+                if not m or m.groups()[0] not in self.allWrappedSymNames():
+                    kept += [linkerArg]
+            if kept:
+                ret += ["-Wl," + ",".join(kept)]
+        return ret
+
     def getLiballocsLinkArgs(self):
         # some link args need to go late-ish on the command line, others early-ish
         liballocsLeftishLinkArgs = ["-L" + self.getLinkPath()]
@@ -727,10 +749,10 @@ class AllocsCompilerWrapper(CompilerWrapper):
                 self.debugMsg("generated allocator mods; got %s, %s\n" % (extraFile, str(extraFinalLinkArgs)))
                 if ret != 0:
                     return ret
-                finalItemsAndOpts = self.flatOptions(opts) + [x for x in thisLinkOutputOptions] \
+                finalItemsAndOpts = self.withoutWrappedDefsyms(self.flatOptions(opts)) + [x for x in thisLinkOutputOptions] \
                 + [extraFile] + [relocFilename] + finalLinkArgs + extraFinalLinkArgs \
                 + ["-o", finalLinkOutput] \
-                + linkItemsDeferred + finalLinkArgsSavedForEnd
+                + self.withoutWrappedDefsyms(linkItemsDeferred) + finalLinkArgsSavedForEnd
             else: # not doing final link, i.e. our invoker was doing link-to-reloc
                 finalItemsAndOpts = self.flatOptions(self.phaseOptions[Phase.LINK]) + \
                     self.flatItems(self.itemsForPhases({Phase.LINK}))
