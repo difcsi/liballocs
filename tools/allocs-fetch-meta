@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import argparse, contextlib, errno, fcntl, glob, io, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
+import argparse, contextlib, errno, fcntl, glob, io, json, os, re, shlex, shutil, signal, stat, subprocess, sys, tempfile, time, urllib.parse
 
 TOOLS = os.path.dirname(os.path.realpath(__file__))
 KINDS = "roottypes dwarftypes frametypes extrasyms metavector syscalls"
@@ -15,6 +15,9 @@ DAMAGED = "damaged file"
 URLS_UNSET = "DEBUGINFOD_URLS is not set"
 CLIENT_MISSING = "debuginfod-find not found, install the debuginfod package"
 TOOK_TOO_LONG = "took over 30 minutes"
+WENT_THROUGH_DWZ = "its debug info went through dwz, so allocation types can't be told"
+NO_CALL = "found no allocating call that it can work out"
+NOT_X86_64 = "allocation types can be told only for 64-bit x86 binaries"
 SKIPPED = "skipped: "
 DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
 SHARED_FILE = "shared dwz file: "
@@ -49,7 +52,7 @@ time_limit = None
 deadline = None
 
 ENV = {k: v for k, v in os.environ.items()
-    if k not in ("LD_PRELOAD", "LD_AUDIT", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS")}
+    if k not in ("LD_PRELOAD", "LD_AUDIT", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "RECONSTRUCT_SOURCES")}
 ENV["LC_ALL"] = "C"
 
 # Runs its arguments. Standard input is a pipe from us: when it closes, however we died, the process group is killed.
@@ -90,6 +93,7 @@ class Binary:
         # the runtime reads only 20-byte build IDs, and takes all zeroes to mean none
         found = re.search(r"\bBuild ID: (?!0{40}$)([0-9a-f]{40})$", out, re.M)
         self.build_id = found and found.group(1)
+        self.is_x86_64 = self.read(4, 1) == b"\2" and self.read(18, 2) == b"\x3e\0"
         self.sections = {name: (int(offset, 16), int(size, 16)) for name, offset, size
             in re.findall(r"^\s*\[\s*\d+\] (\S+)\s+\S+\s+[0-9a-f]+ ([0-9a-f]+) ([0-9a-f]+) ", out, re.M)}
 
@@ -360,10 +364,12 @@ def run_undwz(work, *files):
     reason = re.sub("^undwz.py: ", "", last) if status == REFUSED else ""
     raise Failure(DWZ + (re.sub("[^ -~]", "?", reason)[:200] or "undwz.py ended with status %d" % status))
 
-def without_dwz(debug_info, is_local, work):
+def without_dwz(debug_info, is_local, work, sources):
     """The debug info in the form it had before dwz, as far as the generators need that."""
     merged = work + "/merged"
     status, build_id = run_undwz(work, debug_info.realpath, merged)
+    if sources and status != NOTHING_TO_DO:
+        raise Failure(SKIPPED + WENT_THROUGH_DWZ)
     if status == SHARED_FILE_NEEDED:
         shared = find_shared_file(debug_info, is_local, build_id, work)
         status, _ = run_undwz(work, debug_info.realpath, shared.realpath, merged)
@@ -374,8 +380,13 @@ def symlink(target, path):
     os.symlink(target, path)
 
 # original is the binary, or a copy whose debug info the generators can read
-def make_metadata(binary, original, debug_info, kinds, work, log):
+def make_metadata(binary, original, debug_info, kinds, work, log, sources):
     env = dict(ENV)
+    if sources:
+        env["RECONSTRUCT_SOURCES"] = os.path.realpath(sources)
+        env["RECONSTRUCT_COUNTS"] = work + "/counts"
+        # clang can't compile the C that is made for allocation types
+        env["META_CC"] = env.get("META_CC") or "gcc"
     fd = os.open(work, os.O_RDONLY)
     try:
         # make can't handle every path, so it gets one that is always harmless
@@ -409,13 +420,14 @@ def make_metadata(binary, original, debug_info, kinds, work, log):
     finally:
         os.close(fd)
 
-def missing_tool():
-    variable = "META_CC" if os.environ.get("META_CC") else "CC"
+def missing_tool(sources):
+    variable = "META_CC" if sources or os.environ.get("META_CC") else "CC"
     try:
-        compiler = shlex.split(os.environ.get(variable) or "cc")
+        compiler = shlex.split(os.environ.get(variable) or ("gcc" if sources else "cc"))
     except ValueError:
         raise Failure(SKIPPED + variable + " can't be parsed")
-    for tool in "make", next((word for word in compiler if "=" not in word), "cc"):
+    # c-reconstruct-srcallocs runs gcc
+    for tool in ["make", next((word for word in compiler if "=" not in word), "cc")] + ["gcc"] * bool(sources):
         if not shutil.which(tool):
             return tool
     return None
@@ -439,21 +451,55 @@ def more_than_data(path):
         return "readelf failed"
     return None if STACK_HEADER.search(out.stdout) else "no GNU_STACK header, so an executable stack"
 
-def generate(binary, work, log_name):
+def has_allocation_types(meta):
+    out = run_tool("readelf", "-W", "-r", "--dyn-syms", meta).stdout
+    sites = re.search(r"^ *\d+: ([0-9a-f]+) +(\w+) OBJECT .* allocsites$", out, re.M)
+    if not sites:
+        return False
+    start, size = int(sites.group(1), 16), int(sites.group(2), 0)
+    types = re.findall(r"^([0-9a-f]+) .* (__uniqtype_\S*) \+ 0$", out, re.M)
+    return any(start <= int(place, 16) < start + size and not name.endswith("__uninterpreted_byte") for place, name in types)
+
+def describe_types(work, log_name, sources, existing):
+    """The outcome, from what c-reconstruct-srcallocs counted. None if it failed. existing: the metadata from before, if there is any."""
+    try:
+        with open(work + "/counts") as f:
+            counts = json.load(f)
+    except (OSError, ValueError):
+        return None
+    typed, untyped, unread = (counts.get(name, 0) for name in ("typed", "untyped", "unread"))
+    if not typed and not untyped:
+        if counts.get("no_source"):
+            raise Failure(SKIPPED + "none of its source files are in " + sources)
+        if unread:
+            raise Failure(SKIPPED + "none of its %d allocating lines could be read, see %s" % (unread, log_name))
+        if counts.get("known"):
+            return MADE
+    if not typed and existing and has_allocation_types(existing):
+        problem = "found no type for its %d allocating lines" % (untyped + unread) if untyped else NO_CALL
+        raise Failure(SKIPPED + "%s, so the metadata that has allocation types stays, see %s" % (problem, log_name))
+    if typed or untyped:
+        return "%s, %d source lines with typed allocations, %d without a type, %d could not be read" % (MADE, typed, untyped, unread)
+    return "%s, but %s, see %s" % (MADE, NO_CALL, log_name)
+
+def generate(binary, work, log_name, sources, existing):
+    """The metadata, and the outcome."""
+    if sources and not binary.is_x86_64:
+        raise Failure(SKIPPED + NOT_X86_64)
     debug_info = find_debug_info(binary)
     is_local = debug_info is not None
     if not is_local:
         debug_info = download(binary.build_id, work, ".debug_info")
-    readable = without_dwz(debug_info, is_local, work)
+    readable = without_dwz(debug_info, is_local, work, sources)
     original = readable if debug_info is binary else binary
     had_dwz = readable is not debug_info
     has_sites = any(s.startswith(".allocs_src") for s in binary.sections)
     # alloctypes can take a type that dwz moved for another one of the same name
-    kinds = KINDS + ALLOCSITE_KINDS if has_sites and not had_dwz else KINDS
+    kinds = KINDS + ALLOCSITE_KINDS if (has_sites or sources) and not had_dwz else KINDS
     if sys.stderr and sys.stderr.isatty():
         print("%s: making metadata, this can take minutes" % binary.path, file=sys.stderr, flush=True)
     with open(log_name, "w+b", buffering=0) as log:
-        made = make_metadata(binary, original, readable, kinds, work, log)
+        made = make_metadata(binary, original, readable, kinds, work, log, sources)
         if made and not is_unchanged(binary):
             log.write(b"the binary was replaced meanwhile\n")
             made = None
@@ -461,12 +507,15 @@ def generate(binary, work, log_name):
         if problem:
             log.write(os.fsencode("the metadata has more than data in it: %s\n" % problem))
             made = None
-        if made:
+        outcome = made and (describe_types(work, log_name, sources, existing) if sources else MADE)
+        if outcome:
             if has_sites and had_dwz:
                 print("%s: no allocation sites, because its debug info went through dwz" % binary.path, file=sys.stderr, flush=True)
-            return made
+            return made, outcome
         log.seek(0)
         messages = log.read()
+        if made:
+            log.write(b"the allocation types could not be worked out: see c-reconstruct-srcallocs above\n")
     if is_disk_full(work, messages):
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
     raise Failure(GENERATOR_FAILED + log_name)
@@ -552,7 +601,7 @@ def remove_marker(marker):
     with contextlib.suppress(FileNotFoundError):
         os.unlink(marker)
 
-def fetch(binary, cache, install, retry, background):
+def fetch(binary, cache, install, retry, background, sources):
     global deadline
     if time_limit:
         deadline = time.monotonic() + time_limit
@@ -562,15 +611,15 @@ def fetch(binary, cache, install, retry, background):
     target = by_build_id(meta_base if install else cache, binary.build_id)
     candidates = [(by_build_id(meta_base, binary.build_id), False), (meta_base + binary.realpath + "-meta.so", False),
         (target, not install)]
-    if any(is_usable(c, binary, in_cache) for c, in_cache in candidates):
+    if not sources and any(is_usable(c, binary, in_cache) for c, in_cache in candidates):
         return ALREADY_THERE
     with lock(cache, binary.build_id) as held:
         if not held:
             return "skipped: another process is making it"
-        if any(is_usable(c, binary, in_cache) for c, in_cache in candidates):
+        if not sources and any(is_usable(c, binary, in_cache) for c, in_cache in candidates):
             return ALREADY_THERE
         log_name, marker = (by_build_id(cache, binary.build_id, suffix) for suffix in ("-meta.log", "-meta.failed"))
-        failed_on = None if retry else recent_failure(marker, background)
+        failed_on = None if retry or sources else recent_failure(marker, background)
         if failed_on:
             return "skipped: failed on %s, use --retry" % failed_on
         make_directory(os.path.dirname(log_name))
@@ -579,11 +628,12 @@ def fetch(binary, cache, install, retry, background):
             remove_marker(marker)
         work = tempfile.mkdtemp(prefix=binary.build_id + ".", dir=cache + "/tmp")
         try:
-            tool = missing_tool()
+            tool = missing_tool(sources)
             if tool:
                 raise Failure(SKIPPED + tool + " not found")
             try:
-                made = generate(binary, work, log_name)
+                existing = target if is_usable(target, binary, not install) else None
+                made, outcome = generate(binary, work, log_name, sources, existing)
             except OSError as e:
                 if e.errno not in DISK_FULL:
                     raise
@@ -595,10 +645,16 @@ def fetch(binary, cache, install, retry, background):
                 os.chmod(made, 0o755 if os.stat(made).st_mode & stat.S_IXUSR else 0o644)
             publish(made, target)
             remove_marker(marker)
-            return MADE
+            # the runtime looks at the candidates in this order
+            earlier = None if install else next((c for c, _ in candidates[:-1] if is_usable(c, binary, False)), None)
+            if earlier:
+                print("%s: the runtime finds %s first and won't use the new metadata: delete that file, or use --install"
+                    % (binary.path, earlier), file=sys.stderr, flush=True)
+            return outcome
         except Failure as e:
             reason = str(e)
-            if is_worth_marking(reason, background) and is_unchanged(binary):
+            # a run without --sources may still succeed
+            if not sources and is_worth_marking(reason, background) and is_unchanged(binary):
                 write_marker(marker, reason, work)
             return reason if reason.startswith((GENERATOR_FAILED, TOOK_TOO_LONG, SKIPPED)) else "no debug info (%s)" % reason
         finally:
@@ -640,6 +696,9 @@ def main():
         help="put the metadata in $META_BASE (default /usr/lib/meta), not the user's cache")
     parser.add_argument("--retry", action="store_true",
         help="also try binaries that failed in the last 7 days, which are otherwise skipped")
+    parser.add_argument("--sources", metavar="DIR",
+        help="only the binaries named, again even if they have metadata, now with the types of their heap allocations: these are worked "
+            "out from the C source in DIR, so they can be wrong")
     parser.add_argument("--background", action="store_true",
         help="for the runtime: run unless another such run is busy, with all output in worker.log in the user's cache")
     parser.add_argument("binaries", metavar="BINARY", nargs="+")
@@ -647,10 +706,14 @@ def main():
     if args.background:
         if args.retry or args.install:
             parser.error("--background doesn't go with --retry or --install")
+        if args.sources is not None:
+            parser.error("--background doesn't go with --sources")
         time_limit = background_time_limit()
         if os.getsid(0) == os.getpid():
             lower_autogroup(os.getpid())
         sys.stdout = sys.stderr = open(os.devnull, "w")
+    if args.sources is not None and not os.path.isdir(args.sources):
+        parser.error("--sources: %s is not a directory" % args.sources)
 
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     for s in signal.SIGINT, signal.SIGTERM, signal.SIGHUP:
@@ -670,7 +733,7 @@ def main():
     failed = False
     seen = set()
     for named in args.binaries:
-        found, problems = ([], []) if args.only else libraries(named)
+        found, problems = ([], []) if args.only or args.sources else libraries(named)
         for path in [named] + found:
             try:
                 binary = Binary(path)
@@ -682,13 +745,13 @@ def main():
                 continue
             seen.add(binary.file_id)
             try:
-                outcome = fetch(binary, cache, args.install, args.retry, args.background)
+                outcome = fetch(binary, cache, args.install, args.retry, args.background, args.sources)
             except OSError as e:
                 error("%s: %s" % (path, describe(e)))
                 failed = True
                 continue
             print("%s: %s" % (path, outcome), flush=True)
-            failed |= outcome not in (MADE, ALREADY_THERE)
+            failed |= not outcome.startswith((MADE, ALREADY_THERE))
         for problem in problems:
             error("%s: %s" % (named, problem))
             failed = True

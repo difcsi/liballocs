@@ -6,7 +6,8 @@ OBJALLOCS has what objdumpallocs says of it, with the binary's path and a tab be
 already come from standard input: calls in the files that they name are left alone. The output is such lines for all others in
 OBJALLOCS, also for those without a type and those that don't allocate: merge-allocs.sh would else give them the type of a call on a
 line below.
-LIBALLOCS_ALLOC_FNS names more allocation functions, as for allocscc.
+LIBALLOCS_ALLOC_FNS names more allocation functions, as for allocscc. RECONSTRUCT_COUNTS names a file to write if all went well: JSON with
+the numbers of source lines that are typed, untyped and unread, and whether there is no_source and calls are known already.
 
 The modules are in ../reconstruct, in the order in which a call goes through them:
 - which calls there are, and in which function and line: binary, debuginfo, landmarks (is the source's function the binary's?)
@@ -16,7 +17,7 @@ The modules are in ../reconstruct, in the order in which a call goes through the
 - one answer from all readings of the source that are possible, by way of all of these: answer
 - the name that the metadata has for the type: names"""
 
-import multiprocessing, os, pickle, re, shutil, signal, subprocess, sys, tempfile, time
+import json, multiprocessing, os, pickle, re, shutil, signal, subprocess, sys, tempfile, threading, time
 from collections import deque
 from multiprocessing.connection import wait
 
@@ -64,6 +65,9 @@ class Results:
             self.answers.setdefault((call.file, call.line), []).append(answer)
             self.callees[call.file, call.line] = getattr(call, "callee", None) or self.callees.get((call.file, call.line))
 
+    def are_all_unread(self):
+        return bool(self.answers) and not any(answer.is_read for answers in self.answers.values() for answer in answers)
+
     def write(self, object_calls, gives_reasons):
         typed = untyped = failed = 0
         rows, doubtful = {}, {(call.file, call.line) for call, may_allocate in self.others.items() if may_allocate}
@@ -90,6 +94,7 @@ class Results:
             for row in allocations or [(self.callees.get((file, line)) or "(indirect)", UNTYPED, "1")]:
                 print(file, line, line, *row, sep="\t")
         say("%d source lines typed, %d without a type, %d could not be read" % (typed, untyped, failed))
+        return {"typed": typed, "untyped": untyped, "unread": failed}
 
 
 class Job:
@@ -105,10 +110,10 @@ class Worker:
     It first sends (a FoundCalls, [(object call, Answer)] for those that it can't tell about), if the job doesn't have them yet. Then it
     sends (Answer or None, whether it goes on) for each source call. None is for one that turns out not to allocate."""
 
-    def __init__(self, job, info, tree, folder, known_files):
+    def __init__(self, job, info, tree, folder, known_files, life):
         self.job, self.is_done = job, False
         self.connection, sender = FORKING.Pipe(duplex=False)
-        self.process = FORKING.Process(target=work, args=(sender, job, info, tree, folder, known_files))
+        self.process = FORKING.Process(target=work, args=(sender, job, info, tree, folder, known_files, life))
         self.process.start()
         try:
             os.setpgid(self.process.pid, self.process.pid)
@@ -171,8 +176,16 @@ class Worker:
             time.sleep(0.01)
 
 
-def work(connection, job, info, tree, folder, known_files):
+def end_with_main_process(life):
+    """Nobody writes to this pipe, so reading it ends when the main process does, also if that is killed."""
+    os.read(life, 1)
+    os.killpg(0, signal.SIGKILL)
+
+
+def work(connection, job, info, tree, folder, known_files, life):
     os.setpgid(0, 0)
+    os.close(life[1])
+    threading.Thread(target=end_with_main_process, args=(life[0],), daemon=True).start()
     for number in STOP_SIGNALS:
         signal.signal(number, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
@@ -291,17 +304,26 @@ def main():
                 sys.exit("%s: can't run %s" % (NAME, cil))
             tree = SourceTree(source_dir, folder)
             tree.paths_by_name      # once for all processes
-            do_jobs(find_jobs(object_calls, info, results), results, lambda job: Worker(job, info, tree, folder, known_files))
+            life = os.pipe()
+            do_jobs(find_jobs(object_calls, info, results), results, lambda job: Worker(job, info, tree, folder, known_files, life))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
     except SystemExit:
         # the signal may have come while the folder was being deleted. After it there is no other: see stop()
         shutil.rmtree(folder, ignore_errors=True)
         raise
+    no_source = results.are_all_unread() and not any(tree.find(root.name or "", root.attributes.get("comp_dir", "")) for root in info.roots)
+    if no_source:
+        say("none of the source files are in %s" % source_dir)
     if not object_calls and not senseless:
         say("warning: no call gets a type, as %s has no call of %s with a source line (objdumpallocs finds none in a static binary)"
             % (object_calls_path, binary))
-    results.write(object_calls, gives_reasons=not info.went_through_dwz)
+    counts = results.write(object_calls, gives_reasons=not info.went_through_dwz)
+    counts.update(no_source=no_source, known=any(call.file in known_files for call in object_calls))
+    sys.stdout.flush()
+    if os.environ.get("RECONSTRUCT_COUNTS"):
+        with open(os.environ["RECONSTRUCT_COUNTS"], "w") as file:
+            json.dump(counts, file)
 
 
 def is_safe(name):

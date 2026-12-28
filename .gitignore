@@ -163,6 +163,8 @@ tmp-*.txt
 /tests/nopreload-alloca/nopreload-alloca
 /tests/ptr-to-opaque/ptr-to-opaque
 /tests/realloc-multi-union/realloc-multi-union
+/tests/reconstruct-srcallocs/cache
+/tests/reconstruct-srcallocs/reconstruct-srcallocs
 /tests/relf-auxv-dynamic/relf-auxv-dynamic
 /tests/sizeof-subtract/sizeof-subtract
 /tests/stack-types/stack-types
