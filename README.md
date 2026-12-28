@@ -250,6 +250,67 @@ metadata for your C library binary. (This is slow because libdwarf calls
     $ make -f "$LIBALLOCS"/tools/Makefile.meta \
       /usr/lib/meta$( readlink -f /lib/x86_64-linux-gnu/libc.so.6 )-meta.so
 
+liballocs can show what is inside a running program as a directory
+tree, so that `ls`, `grep`, `find` and `xxd` can answer questions
+like "how many nodes are live?" without a debugger. To turn it on,
+set `LIBALLOCS_FS=1` when you run the program, together with the
+preload. Programs it starts inherit the variable, so they get their
+own directories too.
+
+    $ LIBALLOCS_FS=1 LD_PRELOAD=/usr/local/src/liballocs/lib/liballocs_preload.so ./prog &
+    $ sleep 1
+    $ cd $XDG_RUNTIME_DIR/allocs/$!
+    $ grep -Rl --include=type '^node' malloc/ | wc -l
+    $ xxd static/libfoo.so/table/data | head
+
+The directory is `$XDG_RUNTIME_DIR/allocs/<pid>/`, or
+`/tmp/allocs-<uid>/<pid>/` if that variable is not set or names
+another user's directory, as after a plain `su`. It appears a moment
+after the program starts and goes away when the program ends. It needs
+`fusermount3`, `flock`, glibc 2.34 and Linux 5.9, or later versions;
+without them the program prints one line saying why and runs on as
+usual. The same goes for process 1 (a container's main program) and
+for a process that adopts orphans: they would notice the commands that
+do the mounting.
+
+    allocs/<pid>/
+    +-- tree/       every memory region, nested as in memory; each
+    |   |           is named by its start address in hex and holds
+    |   |           the four files below, and its children
+    |   +-- 55c6f1d00000/
+    +-- malloc/     links into tree/, one per live malloc chunk
+    |   +-- 55c6f1d21410/
+    |       +-- type    point[3]
+    |       +-- size    48 (bytes)
+    |       +-- site    prog`main+0x1c (the code that allocated it)
+    |       +-- data    the raw bytes
+    +-- static/     links into tree/, by library and variable
+        +-- libfoo.so/table/
+
+It is read-only and live: each `ls` or `cat` looks at the program's
+memory at that moment, and two reads may see two states. Only your
+own user can read it. It does show everything in the program's
+memory, passwords included. An unknown type or site is `?`. malloc
+rounds sizes up, so the type says how many elements fit, not how many
+were asked for: one malloc'd `int` is `int$$32[4]`, as basic types
+carry their size in bits (`grep '^int'` finds them).
+
+The `data` of a region ends with an I/O error at its first unreadable
+page, which a program's own regions have; a malloc chunk's has none.
+
+What is not there: the variables of a library that has no metadata,
+local variables, an entry for each `alloca` (a stack frame that uses
+it shows in `tree/` as a region with type and site `?`, and its
+`data` holds the memory), the `data` of device mappings, and children
+of a plain `fork` that do not run a new program. The program also has
+one more thread while this is on, so `unshare(CLONE_NEWUSER)` fails
+in it. Searching every chunk's type takes minutes for 100,000 chunks.
+
+Do not use it on a program that drops privileges or sandboxes itself
+for one thread only (with `capset`, `no_new_privs` or a seccomp
+filter). The extra thread keeps the old privileges, in the same
+memory, and a later `setuid` can abort the program.
+
 If you've got this far, you may as well run the tests.
 
     $ cd liballocs/tests
