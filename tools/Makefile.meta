@@ -41,6 +41,10 @@ CFLAGS += -I$(LIBALLOCS)/include -I$(LIBRUNT)/include
 META_CC ?= $(CC)
 $(info META_CC is $(META_CC))
 META_CFLAGS ?= $(CFLAGS)
+# gold and lld always make an executable segment, and allocs-fetch-meta refuses that
+ifeq ($(findstring -fuse-ld=,$(META_CC) $(META_CFLAGS)),)
+META_LD_BFD := $(if $(shell command -v ld.bfd 2>/dev/null),-fuse-ld=bfd)
+endif
 
 # By default, remake everything we have already made,
 # but don't make new .allocsites files.
@@ -176,7 +180,7 @@ endef
 
 # for debugging, try: @echo all dependencies: $+
 $(META_BASE)/%-meta.so: /% $(call meta_sources,%)
-	$(META_CC) $(META_CFLAGS) -shared -Wl,--hash-style=both -o "$@" $(filter %.c,$+) && \
+	$(META_CC) $(META_CFLAGS) -shared -nostartfiles -Wl,--hash-style=both -o "$@" $(filter %.c,$+) $(META_LD_BFD) && \
 $(link_under_build_id)
 
 SWAP_STDOUT_STDERR := 3>&2 2>&1 1>&3

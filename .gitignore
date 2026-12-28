@@ -153,6 +153,9 @@ tmp-*.txt
 /tests/allocsite-id/allocsite-id
 .tests/bit-fields/bit-fields
 /tests/char-allocs/char-allocs
+/tests/fetch-meta/cache
+/tests/fetch-meta/fetch-meta
+/tests/fetch-meta/srv
 /tests/lib-test/lib-test
 /tests/malloc-in-exe/malloc-in-exe
 /tests/metavec-layout/metavec-layout
