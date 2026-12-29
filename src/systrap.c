@@ -1,6 +1,5 @@
 #define _GNU_SOURCE
 #include <stddef.h>
-#include <alloca.h>
 #include <assert.h>
 #include <stdint.h>
 #include <sys/syscall.h>
@@ -46,6 +45,8 @@ char *realpath(const char *path, char *resolved_path);
 int snprintf(char *str, size_t size, const char *format, ...);
 int open(const char *pathname, int flags, ...);
 int close(int fd);
+void *__private_nommap_malloc(size_t);
+void __private_nommap_free(void *);
 
 #define GUESS_CALLER(s) \
    generic_syscall_get_ip(s)
@@ -316,24 +317,32 @@ void __liballocs_systrap_init(void)
 	if (!(ret > 0)) abort();
 	int fd = open(proc_buf, O_RDONLY);
 	if (fd == -1) abort();
-	/* Copy the whole file into a buffer.
-	 * FIXME: librunt has its own utility code for this now; use it. */
-	const size_t filebuf_sz = 64 * 8192;
-	char *filebuf = alloca(64 * 8192); // HACK: guessing maximum /proc/pid/maps file size
-	char *filebuf_pos = filebuf;
-	const size_t amt_to_read = 4096;
-	ssize_t amt_read = 0;
-	do
+	/* Copy the whole file into a buffer, because trapping changes the maps.
+	 * The private heap is already mapped. If the file doesn't fit, we start again. */
+	char *filebuf;
+	size_t len;
+	for (size_t bufsz = 131072; ; bufsz *= 2)
 	{
-		if (filebuf + filebuf_sz - filebuf_pos < amt_to_read) break; // shouldn't happen
-		amt_read = read(fd, filebuf_pos, amt_to_read);
-		if (amt_read != -1) filebuf_pos += amt_read;
-	} while (amt_read > 0);
-	struct maps_buf m = { filebuf, 0, filebuf_pos - filebuf };
+		ssize_t nread = -1;
+		len = 0;
+		filebuf = __private_nommap_malloc(bufsz);
+		while (filebuf && 0 < (nread = read(fd, filebuf + len, bufsz - len))) len += nread;
+		if (nread < 0)
+		{
+			write_string("liballocs panic: could not read all of /proc/self/maps "
+				"(read error, or too big for the private heap)\n");
+			abort();
+		}
+		if (len < bufsz) break;
+		__private_nommap_free(filebuf);
+		lseek(fd, 0, SEEK_SET);
+	}
+	close(fd);
+	struct maps_buf m = { filebuf, 0, len };
 	char linebuf[8192];
 	for_each_maps_entry((intptr_t) &m, get_a_line_from_maps_buf,
 		linebuf, sizeof linebuf, &entry, maybe_trap_map_cb, (void*) interpreter_fname);
-	close(fd);
+	__private_nommap_free(filebuf);
 	__liballocs_systrap_is_initialized = 1;
 }
 
