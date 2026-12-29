@@ -65,5 +65,5 @@ echo "Warning: cu_allocspath is $cu_allocspath" 1>&2
 if [[ ! -r "$cu_allocspath" ]]; then
     echo "Warning: missing expected allocs file ($cu_allocspath) for source file: $cu_sourcepath" 1>&2
 else
-    cat "$cu_allocspath"
+    "$(dirname "$0")"/cat-trusted "$cu_allocspath"
 fi
