@@ -120,4 +120,18 @@ static inline lifetime_insert_t *lifetime_insert_for_chunk(void *userptr, sizefn
 }
 #define INSERT_TYPE struct insert
 
+/* Threads change the policies at once, so do it atomically: they are the top
+ * nibble of the insert's last byte. Each returns the policies before. */
+#ifdef __cplusplus
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && sizeof (struct insert) == 8, "unexpected insert layout");
+#else
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && sizeof (struct insert) == 8, "unexpected insert layout");
+#endif
+static inline unsigned char *lifetime_policies_byte(struct insert *ins)
+{ return (unsigned char *) ins + sizeof (struct insert) - 1; }
+static inline unsigned lifetime_policies_set(struct insert *ins, unsigned flags)
+{ return __atomic_fetch_or(lifetime_policies_byte(ins), (unsigned char) (flags << 4), __ATOMIC_ACQ_REL) >> 4; }
+static inline unsigned lifetime_policies_clear(struct insert *ins, unsigned flags)
+{ return __atomic_fetch_and(lifetime_policies_byte(ins), (unsigned char) ~(flags << 4), __ATOMIC_ACQ_REL) >> 4; }
+
 #endif

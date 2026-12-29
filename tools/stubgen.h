@@ -378,8 +378,8 @@ int ALLOC_EVENT(pre_nonnull_free)(void *userptr, size_t freed_usable_size) \
 	if (initial_lifetime_policies) /* always statically known but we can't #ifdef here */ \
 	{ \
 		INSERT_TYPE *lti = insert_for_chunk(userptr, sizefn); \
-		lti->common.lifetime_policies &= ~LIFETIME_POLICY_FLAG(0); /* ZMTODO: This should not be 0 by default, but the one corresponding to this free */ \
-		if (lti->common.lifetime_policies != 0) return 1; /* Cancel free if we are still alive */ \
+		unsigned flag = MANUAL_DEALLOCATION_FLAG; /* the owner's hold, whatever the allocator */ \
+		if (lifetime_policies_clear(lti, flag) & ~flag) return 1; /* Cancel free if we are still alive */ \
 		__notify_free(userptr); \
 	} \
 	index_namefrag ## _index_delete(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), \
