@@ -21,13 +21,13 @@ class LinkStep:
 
     def __init__(self, roots, tables, read_unit, read_functions, parts_of):
         self.roots, self.offsets, self.tables, self.parts_of = roots, [root.offset for root in roots], tables, parts_of
-        self.units = {root.number("stmt_list"): root for root in roots if root.name == NAME}
+        self.units, self.prefixes = {root.number("stmt_list"): root for root in roots if root.name == NAME}, NO_PREFIXES
         self.functions = {entry.offset: entry for entry in read_functions()} if self.units else {}
+        self.merge_twins()
         for entry in self.functions.values():
             if self.root_of(entry.offset).name == NAME and "linkage_name" in entry.attributes:
                 # without .part.0 and the like, which gcc's changed copies have
                 entry.attributes["linkage_name"] = entry.attributes["linkage_name"].split(".")[0]
-        self.prefixes = NO_PREFIXES
         self.code, self.trees, self.lines = {table: [] for table in self.units}, {}, {}
         for table, root in self.units.items():
             for function in read_unit(root.offset)[0].children:
@@ -40,6 +40,20 @@ class LinkStep:
             for number, line in {row[1:3] for _, _, rows in tables[table].sequences for row in rows}:
                 self.lines.setdefault(self.paths(table).get(number), set()).add(line)
         self.sources = Counter(self.path(root.name or "", root) for root in roots)
+
+    def merge_twins(self):
+        """dwz -m can leave a unit two entries of a function, its own and one that several binaries share. The first one stands for both."""
+        first = {}
+        for offset, entry in self.functions.items():
+            root = self.root_of(offset)
+            if entry.name and root.name != NAME:
+                key = root.offset, entry.name, "declaration" in entry.attributes, self.place(entry)
+                self.functions[offset] = first.setdefault(key, entry)
+
+    def place(self, entry):
+        """(path, line) of a function"""
+        table = self.table_of(entry)
+        return self.paths(table).get(entry.number("decl_file")) if table in self.tables else None, entry.number("decl_line")
 
     def add(self, function):
         todo, units = [function], set()
@@ -91,7 +105,7 @@ class LinkStep:
         """The entry of a function in the unit that it was compiled in, or None."""
         for _ in range(REFERENCES_LIMIT):
             if not entry or self.root_of(entry.offset).name != NAME:
-                return entry
+                return entry and self.functions.get(entry.offset, entry)
             entry = self.functions.get(entry.attributes.get("abstract_origin"))
         return None
 
@@ -108,6 +122,11 @@ class LinkStep:
             root = self.root_of(entry.offset)
             if entry.name and "declaration" not in entry.attributes and root.name != NAME and not self.parts_of(root):
                 defined.setdefault(entry.name, {})[root.offset] = entry
+        # what undwz.py has put into units without a name is there once more in those that it can be from, if dwz has left it there
+        for its in defined.values():
+            places = {self.place(entry) for offset, entry in its.items() if self.root_of(offset).name}
+            for offset in [offset for offset, entry in its.items() if not self.root_of(offset).name and self.place(entry) in places]:
+                del its[offset]
         path_of = lambda at, number: tree.find(self.paths(info.sequence_at(at)[0] if isinstance(at, int) else self.table_of(at)).get(number, ""), "/")
         return Merged(info, tree, [function for functions in self.code.values() for function in functions], defined, self.origin, self.unit_of, path_of)
 

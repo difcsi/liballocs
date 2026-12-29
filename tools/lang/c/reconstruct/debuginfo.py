@@ -34,6 +34,12 @@ LAYOUT_NUMBERS = ("byte_size", "encoding", "count", "upper_bound", "const_value"
     "bit_size")
 QUALIFIERS = {"const_type": "const ", "volatile_type": "volatile ", "restrict_type": "__restrict ", "atomic_type": ""}
 
+# names of units: the link step's, and those that undwz.py makes for functions if dwz has left open what file they were compiled with
+NOT_OF_A_FILE = linkstep.NAME, None
+
+# how far to follow references to tell whether two entries are equal: 6 was enough for real units
+ROUNDS_LIMIT = 20
+
 # where the names of the first unit in .debug_str_offsets begin, in 32-bit DWARF
 FIRST_STRING_OFFSETS = 8
 
@@ -127,6 +133,11 @@ class Entry:
             yield child
             if child.tag == "lexical_block":
                 yield from child.in_scope()
+
+    def with_descendants(self):
+        yield self
+        for child in self.children:
+            yield from child.with_descendants()
 
     def may_be_at(self, address):
         """Whether a function has code there, as far as its entry says. One that the linker has removed begins at 0."""
@@ -258,7 +269,7 @@ class DebugInfo:
         roots = self.roots = [root for root in roots if root.tag == "compile_unit"]
         uses = Counter(root.number("stmt_list") for root in roots)
         units = [root for root in roots if root.number("language") in C_LANGUAGES and root.number("stmt_list") is not None
-            and root.name != linkstep.NAME]
+            and root.name not in NOT_OF_A_FILE]
         shared = [root for root in units if uses[root.number("stmt_list")] > 1]
         misnamed = [root for root in units if root not in shared and root.number("str_offsets_base") not in (None, FIRST_STRING_OFFSETS)]
         reasons = []
@@ -311,7 +322,7 @@ class DebugInfo:
         found = []
         for root in self.roots:
             table, comp_dir = self.tables.get(root.number("stmt_list")), root.attributes.get("comp_dir", "")
-            if table and root.name != linkstep.NAME and any(os.path.join(comp_dir, name) == file for name in table.files.values()):
+            if table and root.name not in NOT_OF_A_FILE and any(os.path.join(comp_dir, name) == file for name in table.files.values()):
                 found.append(root)
         return found
 
@@ -431,7 +442,61 @@ class Unit:
             for _, number, line, _ in rows:
                 if number in self.files:
                     self.lines[self.files[number]].add(line)
+        if self.was_undone():
+            self.merge_twins()
         self.typedefs = {e.name: e for e in self.root.children if e.tag == "typedef" and e.name}
+
+    def was_undone(self):
+        """Whether undwz.py has put entries back here. Such a unit imports itself."""
+        imports = (REFERENCE.match(str(entry.attributes.get("import"))) for entry in self.root.children if entry.tag == "imported_unit")
+        return any(found and int(found[1], 16) == self.root.offset for found in imports)
+
+    def merge_twins(self):
+        """dwz -m can leave a unit an entry of its own beside an equal one that several binaries share. The first one stays. Two are equal if
+        they say the same, and so do all that they refer to. Functions stay, as the shared one can lack its variables."""
+        groups = {}
+        for entry in self.root.children:
+            if "decl_line" in entry.attributes and entry.tag != "subprogram":
+                groups.setdefault(self.saying(entry), []).append(entry)
+        groups = [group for group in groups.values() if len(group) > 1]
+        kinds, todo = {}, [entry for group in groups for entry in group]
+        while todo:
+            entry = todo.pop()
+            if entry.offset not in kinds:
+                kinds[entry.offset] = self.saying(entry)
+                todo += entry.children + [self.entries[to] for to in self.targets(entry) if to in self.entries]
+        count = 0
+        for _ in range(ROUNDS_LIMIT):
+            if len(set(kinds.values())) == count:
+                break
+            numbers = {kind: number for number, kind in enumerate(set(kinds.values()))}
+            count, kinds = len(numbers), {offset: numbers[kind] for offset, kind in kinds.items()}
+            kinds = {offset: (kind, *(kinds.get(to, (to,)) for to in self.targets(self.entries[offset])),
+                *(kinds[child.offset] for child in self.entries[offset].children)) for offset, kind in kinds.items()}
+        else:
+            return
+        instead = {}
+        for group in groups:
+            first = {}
+            for entry in group:
+                twin = first.setdefault(kinds[entry.offset], entry)
+                if twin is not entry:
+                    instead.update((e.offset, t.offset) for e, t in zip(entry.with_descendants(), twin.with_descendants()))
+        self.root.children = [entry for entry in self.root.children if entry.offset not in instead]
+        self.entries = {offset: entry for offset, entry in self.entries.items() if offset not in instead}
+        for entry in self.entries.values():
+            for attribute in REFERENCE_ATTRIBUTES & entry.attributes.keys():
+                entry.attributes[attribute] = instead.get(entry.attributes[attribute], entry.attributes[attribute])
+
+    def saying(self, entry):
+        """What an entry says itself, but not what it refers to."""
+        said = {key: value for key, value in entry.attributes.items() if key not in REFERENCE_ATTRIBUTES and key != "sibling"}
+        if "decl_file" in said:
+            said["decl_file"] = os.path.normpath(self.files.get(said["decl_file"], ""))
+        return entry.tag, len(entry.children), frozenset(said.items())
+
+    def targets(self, entry):
+        return [entry.attributes.get(attribute) for attribute in sorted(REFERENCE_ATTRIBUTES)]
 
     @functools.cached_property
     def inlined_calls(self):

@@ -303,8 +303,12 @@ cache says why a line could not be read. The other limits are:
 * If a macro is defined with a `-D` option, or in a generated or other
   header that is not in the directory, it can change the size of an
   allocation without being noticed, so that this gets a wrong type.
-* It works only for C on 64-bit x86, and not if the debugging information
-  went through `dwz`, as that of many distributions' packages does.
+* It works only for C on 64-bit x86.
+* If the binary was built with `-flto` and its debugging information went
+  through `dwz`, allocations in functions of headers usually get no type:
+  it can't be told which source file's copy of the function they are in.
+  If `dwz` also moved entries to a file that several binaries share, some
+  other functions that these have in common can get none either.
 * It finds no allocating calls in a static program, in a binary built in
   a directory with a space in its name, or if the `objdump` you have is
   too old for the compiler's DWARF 5, as version 2.38 is for clang's
