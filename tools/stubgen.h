@@ -374,6 +374,13 @@ void ALLOC_EVENT(pre_alloc)(size_t *p_size, size_t *p_alignment, const void *cal
 	*p_size = size_to_allocate; \
 } \
 ALLOC_EVENT_ATTRIBUTES \
+size_t ALLOC_EVENT(caller_usable_size)(void *userptr, size_t usable_size) \
+{ \
+	/* Not every chunk has an insert, e.g. one that the malloc is freeing. */ \
+	return index_namefrag ## _index_contains(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), userptr) \
+		? usable_size - sizeof (INSERT_TYPE) : usable_size; \
+} \
+ALLOC_EVENT_ATTRIBUTES \
 int ALLOC_EVENT(pre_nonnull_free)(void *userptr, size_t freed_usable_size) \
 { \
 	if (initial_lifetime_policies) /* always statically known but we can't #ifdef here */ \
