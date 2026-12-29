@@ -430,7 +430,7 @@ void local_liballocs_nudge_mmap(void **p_addr, size_t *p_length, int *p_prot, in
 	__lookup_bigalloc_from_root(caller, &__static_file_allocator, NULL) == \
 	__lookup_bigalloc_from_root(local_liballocs_nudge_mmap, &__static_file_allocator, NULL) \
 	)
-	else if (*p_addr == NULL && IS_SELF_CALL(caller)
+	if (*p_addr == NULL && IS_SELF_CALL(caller)
 		&& !((*p_flags & /*MAP_FIXED*/0x10) || (*p_flags & /*MAP_FIXED_NOREPLACE*/0x100000)))
 	{
 		/* If we're making a self-call with a NULL addr argument, it's dangerous
