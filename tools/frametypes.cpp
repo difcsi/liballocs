@@ -980,8 +980,8 @@ int main(int argc, char **argv)
 			
 			string cu_name = name_for_cu(i_subp.enclosing_cu());
 			
-			cout << unmangled_typename
-				 << " defined in " << cu_name << ", "
+			cout << escape_for_comment(unmangled_typename)
+				 << " defined in " << escape_for_comment(cu_name) << ", "
 				 << "vaddr range " << std::hex << i_frame_int->first << std::dec << " */\n";
 			ostringstream min_s; min_s << "actual min is " << interval_minoff + offset_to_all;
 			string mangled_name = mangle_typename(make_pair(string(""), cu_name + unmangled_typename));
