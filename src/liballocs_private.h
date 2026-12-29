@@ -17,6 +17,8 @@ typedef bool _Bool;
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <unistd.h>
 #include <link.h>
 #include "systrap.h"
 #include "librunt.h"
@@ -71,7 +73,13 @@ const char *ensure_meta_base(void) __attribute__((visibility("hidden")));
 
 /* Not librunt's, whose buffer all threads share. This one lives until the end of the enclosing block. */
 #define realpath_quick(arg) realpath((arg), (char[4096]){0})
-const char *format_symbolic_address(const void *addr);
+/* No thread-local buffer for this: our TLS has to fit in static TLS, and
+ * under LD_AUDIT there is very little of that. The buffer lives until the
+ * end of the enclosing block, e.g. long enough for a printf. */
+const char *format_symbolic_address_into(const void *addr, char *buf, size_t bufsz)
+	__attribute__((visibility("hidden")));
+#define format_symbolic_address(addr) \
+	format_symbolic_address_into((addr), (char[512]){0}, 512)
 
 #include "pageindex.h"
 
@@ -107,9 +115,9 @@ extern uintptr_t executable_data_segment_start_addr;
 extern struct big_allocation *brk_mapping_bigalloc;
 
 struct dl_phdr_info; /* for include contexts that lack this */
-long mmap_replacement(struct generic_syscall *s, post_handler *post);
-long munmap_replacement(struct generic_syscall *s, post_handler *post);
-long mremap_replacement(struct generic_syscall *s, post_handler *post);
+long mmap_replacement(struct generic_syscall *s);
+long munmap_replacement(struct generic_syscall *s);
+long mremap_replacement(struct generic_syscall *s);
 void __liballocs_systrap_init(void);
 void __systrap_brk_hack(void);
 
@@ -119,7 +127,6 @@ int link_stackaddr_and_static_allocs_for_one_object(struct dl_phdr_info *, size_
 void load_meta_objects_for_early_libs(void);
 extern void *(*orig_dlopen)(const char *, int);
 extern void *(*orig_memmove)(void *, const void *, unsigned long);
-const char *format_symbolic_address(const void *addr);
 /* We contain our own private malloc, and we wrap it using the linker 
  * to keep track of whether it's active on the current thread. */
 extern _Bool __thread __private_malloc_active;
@@ -153,9 +160,15 @@ extern struct allocator __private_nommap_malloc_allocator;
 
 extern FILE *stream_err;
 FILE *get_stream_err(void);
+/* Not fprintf: that takes the stream's lock, and we print from signal
+ * handlers (e.g. trapped mmaps), where the lock may be held by a thread
+ * that won't run until we return. So format on the stack and write(). */
 #define debug_printf(lvl, fmt, ...) do { \
     if ((lvl) <= __liballocs_debug_level) { \
-      fprintf(get_stream_err(), "%s: " fmt, get_exe_command_basename(), ## __VA_ARGS__ );  \
+      char debug_buf[1024]; \
+      int debug_len = snprintf(debug_buf, sizeof debug_buf, "%s: " fmt, get_exe_command_basename(), ## __VA_ARGS__ ); \
+      if (debug_len > (int) sizeof debug_buf - 1) debug_len = sizeof debug_buf - 1; \
+      if (debug_len > 0) write(fileno(get_stream_err()), debug_buf, debug_len); \
     } \
   } while (0)
 
@@ -177,7 +190,7 @@ struct frame_uniqtype_and_offset
 };
 
 #define META_OBJ_SUFFIX "-meta.so"
-#define MAX_EARLY_LIBS 128
+#define MAX_EARLY_LIBS 512 /* as in librunt, which owns the array */
 extern struct link_map *early_lib_handles[MAX_EARLY_LIBS];
 
 /* avoid dependency on libc headers (in this header only) */
