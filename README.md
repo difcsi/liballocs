@@ -250,6 +250,38 @@ metadata for your C library binary. (This is slow because libdwarf calls
     $ make -f "$LIBALLOCS"/tools/Makefile.meta \
       /usr/lib/meta$( readlink -f /lib/x86_64-linux-gnu/libc.so.6 )-meta.so
 
+To get metadata for a program you didn't build yourself, and for all the
+libraries it loads, there is a command that does it in one go.
+
+    $ "$LIBALLOCS"/tools/allocs-fetch-meta /usr/bin/xz
+
+It takes the debugging information from the binary itself, from debug
+files on your machine, or failing that from the debuginfod servers listed
+in `DEBUGINFOD_URLS` (for this you need `debuginfod-find`). It needs
+`python3`, `make` and a C compiler, and the C library can take it a minute
+or two. If `dwz` moved part of the debugging information to a file that
+several binaries share, as in many distributions' packages, it finds or
+downloads that file too. The metadata goes in `~/.cache/liballocs`, or in
+`$XDG_CACHE_HOME/liballocs` if that is set, and the run-time finds it
+there. To undo everything, delete that directory; it also has what older
+versions made. The downloads are in `debuginfod-find`'s own cache (by
+default `~/.cache/debuginfod_client`), so delete that too if nothing else
+uses it. With `--install` the metadata goes in `$META_BASE` (by default
+`/usr/lib/meta`) instead, and with `--retry` the command also tries
+binaries it would skip because they failed in the last week.
+Debugging information usually doesn't say what type a heap allocation
+has, so for that you still need the source code, or to build with
+`allocscc`.
+
+The servers in `DEBUGINFOD_URLS` are told the build IDs of your programs,
+and what they answer is parsed on your machine, so list only servers you
+trust with both. `sudo` normally drops this variable.
+
+If you set `LIBALLOCS_FETCH_META=1` when you run a program, liballocs
+starts this command by itself, in the background, for the binaries it
+found no metadata for. The metadata is there from the next run; what the
+command did is in `worker.log` in the cache.
+
 If you've got this far, you may as well run the tests.
 
     $ cd liballocs/tests

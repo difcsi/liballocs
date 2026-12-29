@@ -94,11 +94,28 @@ case $(basename "$0") in
         ;;
 esac
 
+# for each address read: the address, then the inlined calls it is in, innermost first, as callee@file:line.
+# Addresses in a relocatable file are ambiguous.
+inlining_chains () {
+    file -b "$inputfile" | grep -q relocatable || addr2line -a -f -i -e "${debug_file:-$inputfile}" | awk -vOFS='\t' '
+        /^0x[0-9a-f]+$/ { if (chain != "") print address, chain; address = $0; chain = ""; n = 0; next }
+        ++n % 2 { callee = caller; caller = $0; next }
+        n > 2 { sub(/ \(discriminator [0-9]+\)$/, ""); chain = chain (chain != "" ? ";" : "") callee "@" $0 }
+        END { if (chain != "") print address, chain }
+    '
+}
+
 format_output () {
-    while read return_addr_sym return_addr return_addr_offset address filename line_number line_number_end token source_oneline; do
+    sites="$( cat )"
+    test -n "$sites" || return 0
+    declare -A chains
+    while read -r address chain; do
+        chains["$address"]="$chain"
+    done < <( cut -f4 <<<"$sites" | inlining_chains )
+    while read -r return_addr_sym return_addr return_addr_offset address filename line_number line_number_end token source_oneline; do
         case "$outputstyle" in
             (tab)
-                echo "${return_addr_sym}"$'\t'"${return_addr}"$'\t'"${filename}"$'\t'"${line_number}"$'\t'"${line_number_end}"$'\t'"${token}"$'\t'"${source_oneline}"
+                echo "${return_addr_sym}"$'\t'"${return_addr}"$'\t'"${filename}"$'\t'"${line_number}"$'\t'"${line_number_end}"$'\t'"${token}"$'\t'"${source_oneline}"$'\t'"${chains["$address"]}"
                 ;;
             (punc)
                 echo "<${return_addr_sym}+${return_addr_offset}> @${filename}:${line_number}"$'\t'"${token}"
@@ -107,7 +124,7 @@ format_output () {
                 echo "<${return_addr_sym}+${return_addr_offset}> @${filename}:${line_number}"$'\t'"${token}"
                 ;;
         esac
-    done
+    done <<<"$sites"
 }
 
 # source our shell functions and actions -- nowadays we only use input_file,

@@ -70,6 +70,17 @@ extern char execfile_name[4096];
 extern const char *meta_base;
 extern unsigned meta_base_len;
 const char *ensure_meta_base(void) __attribute__((visibility("hidden")));
+const char *meta_user_cache_dir(void) __attribute__((visibility("hidden")));
+/* NULL also if somebody else could still make that directory. */
+const char *meta_user_cache_dir_to_read(void) __attribute__((visibility("hidden")));
+struct stat;
+_Bool is_only_ours(const struct stat *statbuf) __attribute__((visibility("hidden")));
+const char *meta_libfile_name_by_build_id(const char *base, char build_id[20], char *outbuf, size_t outbuf_len)
+	__attribute__((visibility("hidden")));
+/* If LIBALLOCS_FETCH_META=1, tools/allocs-fetch-meta makes the metadata we lack. */
+void init_meta_fetch(void) __attribute__((visibility("hidden")));
+void note_missing_meta(struct allocs_file_metadata *meta) __attribute__((visibility("hidden")));
+void start_meta_fetch(void) __attribute__((visibility("hidden")));
 
 /* Not librunt's, whose buffer all threads share. This one lives until the end of the enclosing block. */
 #define realpath_quick(arg) realpath((arg), (char[4096]){0})
@@ -125,6 +136,7 @@ int load_types_for_one_object(struct dl_phdr_info *, size_t, void *data);
 int load_and_init_allocsites_for_one_object(struct dl_phdr_info *, size_t, void *data);
 int link_stackaddr_and_static_allocs_for_one_object(struct dl_phdr_info *, size_t, void *data);
 void load_meta_objects_for_early_libs(void);
+struct file_metadata *__static_file_allocator_metadata_by_addr(const void *addr);
 extern void *(*orig_dlopen)(const char *, int);
 extern void *(*orig_memmove)(void *, const void *, unsigned long);
 /* We contain our own private malloc, and we wrap it using the linker 
