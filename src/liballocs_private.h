@@ -80,13 +80,14 @@ void init_meta_fetch(void) __attribute__((visibility("hidden")));
 void note_missing_meta(struct allocs_file_metadata *meta) __attribute__((visibility("hidden")));
 void start_meta_fetch(void) __attribute__((visibility("hidden")));
 
-char *realpath_quick(const char *arg);
+/* Not librunt's, whose buffer all threads share. This one lives until the end of the enclosing block. */
+#define realpath_quick(arg) realpath((arg), (char[4096]){0})
 const char *format_symbolic_address(const void *addr);
 
 #include "pageindex.h"
 
 /* FIXME: 'mappings' should probably be a flexible array member. */
-#define MAPPING_SEQUENCE_MAX_LEN 8
+#define MAPPING_SEQUENCE_MAX_LEN 32
 struct mapping_sequence
 {
 	void *begin;
