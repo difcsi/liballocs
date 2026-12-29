@@ -68,6 +68,7 @@ add_reconstructed () {
 
 if [[ "$our_name_frag" == allocs ]] && [[ -n "$RECONSTRUCT_SOURCES" ]] && [[ ! -s "$all_obj_allocs_file" ]]; then
     echo "Warning: no allocation types from the source, as $all_obj_allocs_file lists no call (objdumpallocs finds none in a static binary)" 1>&2
+    [[ -z "$RECONSTRUCT_COUNTS" ]] || echo '{}' >"$RECONSTRUCT_COUNTS"
 fi
 
 # For each linked binary file (probably just one!), do a per-CU loop

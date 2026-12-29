@@ -270,8 +270,74 @@ uses it. With `--install` the metadata goes in `$META_BASE` (by default
 `/usr/lib/meta`) instead, and with `--retry` the command also tries
 binaries it would skip because they failed in the last week.
 Debugging information usually doesn't say what type a heap allocation
-has, so for that you still need the source code, or to build with
-`allocscc`.
+has, so for that you still need to build with `allocscc`, or to have the
+source code of a binary that is already built. This example is for a
+library that was built from `~/xz-5.2.5` with `gcc -g -O2`. It allocates
+through two functions of its own, so these are named.
+
+    $ LIBALLOCS_ALLOC_FNS="lzma_alloc(Zp)p lzma_alloc_zero(Zp)p" \
+      "$LIBALLOCS"/tools/allocs-fetch-meta --sources ~/xz-5.2.5 \
+      /usr/local/lib/liblzma.so.5
+
+With `--sources` the command works out the types from the C source in that
+directory, for just the binaries you name, and makes their metadata again
+if there is some already. For this it needs `gcc` itself. It says for how
+many source lines it found types. A library as large as the C library
+takes minutes. These types are worked out, not recorded by the compiler,
+so **they can be wrong**. Use exactly the source that the binary was built
+from, with any patches of your distribution. An allocation gets no type if
+the source leaves it open, for example because a package's `config.h` or
+its `-D` options are missing: with the files of the configured build
+directory in the source directory, more get one. If no line at all can be
+read, no metadata is made and what exists stays. What exists also stays if
+it has types of heap allocations and no type is found now, for example
+because `LIBALLOCS_ALLOC_FNS` was forgotten. The `-meta.log` file in the
+cache says why a line could not be read. The other limits are:
+
+* **An array of pointers can get a wrong type**: if two source files have
+  different structs of the same name, the array can point to the other
+  file's struct. This also happens with `allocscc`.
+* With `-Os`, `gcc` can make one call of two allocations. Both then have
+  the type of one of them, also with `allocscc`.
+* If a macro is defined with a `-D` option, or in a generated or other
+  header that is not in the directory, it can change the size of an
+  allocation without being noticed, so that this gets a wrong type.
+* It works only for C on 64-bit x86, and not if the binary was built with
+  link-time optimisation (`-flto`) or its debugging information went
+  through `dwz`. Many distributions do one or both to most packages.
+* It finds no allocating calls in a static program, in a binary built in
+  a directory with a space in its name, or if the `objdump` you have is
+  too old for the compiler's DWARF 5, as version 2.38 is for clang's
+  (`-gdwarf-4` helps).
+* Two allocations on one source line that have different types get none,
+  and neither does a line that also calls something through a pointer.
+* Functions that the linker or `gcc -O2` merged, because their code is the
+  same, can't be read.
+* Often only the start of the memory is described, for example a struct
+  but not the text behind it.
+* A type that the source uses only in a `sizeof` is not in the debugging
+  information, so its allocations get none.
+* The count can include types that the metadata doesn't have, such as
+  `int[2][7]`. These allocations get none.
+
+`LIBALLOCS_ALLOC_FNS` is as for `allocscc`: `Z` stands for the argument
+that is the size, `z` for a number of elements and `p` for a pointer. A
+running program's allocation has the type of the place that `malloc()`
+returns to. So naming a function helps only if the compiler inlined it, or
+made its call of `malloc()` a jump: otherwise that place is in the
+function itself. The other way round, if any function ends with
+`return malloc(...)` and the compiler made that a jump, what it allocates
+has no type.
+
+The metadata of the dynamic linker (`ld.so`) is only found under
+`/usr/lib/meta` (or `$META_BASE`), so it is made with `make`, like the C
+library's above. The first line deletes what an earlier `make` left,
+which would otherwise be used again.
+
+    $ rm -f /usr/lib/meta$( readlink -f /lib64/ld-linux-x86-64.so.2 )[-.]*
+    $ make -f "$LIBALLOCS"/tools/Makefile.meta \
+      RECONSTRUCT_SOURCES=$HOME/glibc-2.35 \
+      /usr/lib/meta$( readlink -f /lib64/ld-linux-x86-64.so.2 )-meta.so
 
 The servers in `DEBUGINFOD_URLS` are told the build IDs of your programs,
 and what they answer is parsed on your machine, so list only servers you

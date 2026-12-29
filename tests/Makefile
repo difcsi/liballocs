@@ -241,7 +241,7 @@ clean: # (delete anything whose name is a prefix of a .c file's and doesn't cont
 	find -name '*.cil.c' -o \
 	     -name '*.allocs' -o -name '*.so' -o -name '*.ltrans.out' -o \
 	     -name '*.allocstubs.c' -o -name '*.fixuplog' | xargs rm -f
-	rm -rf fetch-meta/srv fetch-meta/cache
+	rm -rf fetch-meta/srv fetch-meta/cache reconstruct-srcallocs/cache
 
 .PHONY: unit-tests
 unit-tests:
