@@ -62,7 +62,7 @@ static inline int compare_linear_mallocs(const void *arg1, const void *arg2)
 	if (!addr1 && !addr2) return 0;
 	if (!addr1) /* first argument is greater */ return 1;
 	if (!addr2) /* second argument is greater */ return -1;	
-	return (uintptr_t) addr1 - (uintptr_t) addr2;
+	return ((uintptr_t) addr1 > (uintptr_t) addr2) - ((uintptr_t) addr1 < (uintptr_t) addr2);
 }
 
 static inline
