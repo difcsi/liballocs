@@ -295,6 +295,10 @@ _Bool __lookup_static_allocation_by_name(struct link_map *l, const char *name,
 
 static _Bool found_a_brk_or_sbrk;
 
+/* for runtimes that stop threads */
+void *__systrap_current_saved_sp(void) { return __systrap_saved_sp_internal(); }
+void *__systrap_current_saved_ip(void) { return __systrap_saved_ip_internal(); }
+
 /* This is logically a constructor, since it's important that it happens before
  * much stuff has been memory-mapped. BUT we have to hand off smoothly from the
  * mmap allocator, which processes /proc. So it will call us when it's done that.
