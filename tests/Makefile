@@ -120,8 +120,7 @@ endef
 checkrun-fail-%:
 	@$(call set_out_err,fail-$*,fail) && \
 	$(MAKE) cleanrun-fail-$* 1>$$out 2>$$err && \
-		sed -n '/liballocs summary/,/^========/ p' "$$err" | tr '\n' '\f' | \
-		grep ' 0.* 0.* 0.* 0\+.* [1-9][0-9]*.* 0\+$$' >/dev/null && \
+		grep '^queries aborted.* [1-9][0-9]*$$' "$$err" >/dev/null && \
 		$(success_action) || \
 		$(fail_action)
 
@@ -130,13 +129,12 @@ checkrun-abort-%:
 	@$(call set_out_err,abort-$*,abort) && \
 	if $(MAKE) cleanrun-abort-$* 1>$$out 2>$$err; then $(fail_action); else $(success_action); fi
 
-# Most test cases should output a liballocs summary in which
-# -- zero queries aborted (the last four counts in the summary, followed by '===='...)
+# Most test cases should output a liballocs summary in which zero queries aborted
 checkrun-%:
 	@$(call set_out_err,$*,zero-aborts) && \
 	$(MAKE) cleanrun-$* 1>$$out 2>$$err && \
-		sed -n '/liballocs summary/,/^========/ p' "$$err" | tr '\n' '\f' | \
-		grep ' 0.* 0.* 0.* 0=\+$$' >/dev/null && $(success_action) || \
+		grep '^liballocs summary' "$$err" >/dev/null && \
+		! grep '^queries aborted.* [1-9][0-9]*$$' "$$err" >/dev/null && $(success_action) || \
 		$(fail_action)
 
 # disabled cases

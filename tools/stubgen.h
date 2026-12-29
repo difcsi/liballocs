@@ -456,11 +456,13 @@ static struct liballocs_err *get_info( \
 	return index_namefrag ## _get_info(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), sizefn, obj, maybe_the_allocation, \
 		out_type, out_base, out_size, out_site); \
 } \
+COUNT_QUERIES(ALLOC_ALLOCATOR_NAME(allocator_namefrag), get_info) \
  \
 ALLOC_EVENT_ATTRIBUTES \
 struct allocator ALLOC_ALLOCATOR_NAME(allocator_namefrag) = { \
 	.name = #allocator_namefrag, \
-	.get_info = get_info, \
+	.get_info = get_info_counted, \
+	.get_count = get_info_get_count, \
 	.is_cacheable = 1, \
 	.ensure_big = ensure_big, \
 	.set_type = set_type, \

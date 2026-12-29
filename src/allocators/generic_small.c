@@ -802,7 +802,6 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 		container, out_base, out_size);
 	if (!p_ent)
 	{
-		++__liballocs_aborted_unindexed_heap;
 		return &__liballocs_err_unindexed_heap_object;
 	}
 	struct uniqtype *alloc_uniqtype = NULL;
@@ -835,18 +834,19 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 	// FIXME: same optimizations as generic_malloc (use thewith_type state, and in
 	// non-debug builds, zero out unrecognised alloc sites after the first failing lookup)
 
-	// if we didn't get an alloc uniqtype, record the abort we abort
+	// if we didn't get an alloc uniqtype, we abort
 	if (out_type && !alloc_uniqtype) 
 	{
-		++__liballocs_aborted_unrecognised_allocsite;
 		return &__liballocs_err_unrecognised_alloc_site;;
 	}
 	/* return success */
 	return NULL;
 }
 
+COUNT_QUERIES(__generic_small_allocator, get_info)
 struct allocator __generic_small_allocator = {
 	.name = "generic small-object heap",
 	.is_cacheable = 1,
-	.get_info = get_info
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count
 };

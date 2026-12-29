@@ -456,16 +456,7 @@ void __liballocs_private_free(void *);
 
 void __liballocs_free_arena_bitmap_and_info(void *info  /* really struct arena_bitmap_info * */);
 
-unsigned long __liballocs_aborted_stack __attribute__((visibility("hidden")));;
-unsigned long __liballocs_aborted_static __attribute__((visibility("hidden")));;
 unsigned long __liballocs_aborted_unknown_storage __attribute__((visibility("protected")));;
-unsigned long __liballocs_hit_heap_case __attribute__((visibility("protected")));
-unsigned long __liballocs_hit_alloca_case __attribute__((visibility("hidden")));;
-unsigned long __liballocs_hit_stack_case __attribute__((visibility("hidden")));;
-unsigned long __liballocs_hit_static_case __attribute__((visibility("hidden")));;
-unsigned long __liballocs_aborted_unindexed_heap __attribute__((visibility("protected")));;
-unsigned long __liballocs_aborted_unindexed_alloca __attribute__((visibility("hidden")));;
-unsigned long __liballocs_aborted_unrecognised_allocsite __attribute__((visibility("protected")));;
 
 __attribute__((visibility("protected")))
 liballocs_err_t __liballocs_extract_and_output_alloc_site_and_type(
@@ -479,6 +470,8 @@ void *__liballocs_private_malloc(size_t sz)
 void *__liballocs_private_realloc(void *ptr, size_t sz)
 { return NULL; }
 void __liballocs_free_arena_bitmap_and_info(void *info)
+{}
+void __liballocs_register_allocator(struct allocator *a)
 {}
 void __liballocs_uncache_all(const void *allocptr, unsigned long size)
 {}

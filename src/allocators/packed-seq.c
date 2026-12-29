@@ -12,6 +12,7 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *maybe_the_allo
 	struct uniqtype **out_type, void **out_base,
 	unsigned long *out_size, const void **out_site);
 
+COUNT_QUERIES(__packed_seq_allocator, get_info)
 DEFAULT_GET_TYPE
 
 /* This is starting to look suspiciously like a composite uniqtype,
@@ -195,7 +196,8 @@ static int walk_allocations(struct alloc_tree_pos *scope,
 struct allocator __packed_seq_allocator = {
 	.name = "packed sequence",
 	.is_cacheable = 1,
-	.get_info = get_info,
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count,
 	.get_type = get_type,
 	.get_name = get_name,
 	.walk_allocations = walk_allocations

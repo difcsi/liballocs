@@ -40,11 +40,13 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *maybe_bigalloc
 	// success
 	return NULL;
 }
+COUNT_QUERIES(__brk_allocator, get_info)
 struct allocator __brk_allocator = {
 	.name = "brk",
 	.min_alignment = 1, /* brk can begin at any byte */
 	.is_cacheable = 1,
-	.get_info = get_info
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count
 	/* FIXME: meta-protocol implementation */
 };
 

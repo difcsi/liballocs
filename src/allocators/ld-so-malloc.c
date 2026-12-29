@@ -133,11 +133,13 @@ static liballocs_err_t brk_get_info(void *obj, struct big_allocation *maybe_biga
 	// success
 	return NULL;
 }
+COUNT_QUERIES(__ld_so_brk_allocator, brk_get_info)
 struct allocator __ld_so_brk_allocator = {
 	.name = "ld.so brk area allocator",
 	.min_alignment = 1, /* brk can begin at any byte */
 	.is_cacheable = 1,
-	.get_info = brk_get_info
+	.get_info = brk_get_info_counted,
+	.get_count = brk_get_info_get_count
 	/* FIXME: meta-protocol implementation */
 };
 
@@ -311,9 +313,11 @@ void __ld_so_malloc_allocator_init(void)
 
 	done_init = 1;
 }
+COUNT_QUERIES(__ld_so_malloc_allocator, get_info)
 struct allocator __ld_so_malloc_allocator = {
 	.name = "ld.so malloc allocator",
-	.get_info = get_info,
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count,
 	.is_cacheable = 1,
 	.ensure_big = ensure_big,
 	.set_type = set_type,

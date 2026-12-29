@@ -135,11 +135,13 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 	return &__liballocs_err_unrecognised_static_object;
 }
 
+COUNT_QUERIES(__static_section_allocator, get_info)
 DEFAULT_GET_TYPE
 
 struct allocator __static_section_allocator = {
 	.name = "static-section",
 	.is_cacheable = 1,
-	.get_info = get_info,
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count,
 	.get_type = get_type
 };

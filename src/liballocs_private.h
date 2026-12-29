@@ -199,18 +199,10 @@ void warnx(const char *fmt, ...);
 unsigned long malloc_usable_size (void *ptr);
 
 /* counters */
-extern unsigned long __liballocs_aborted_stack;
-extern unsigned long __liballocs_aborted_static;
 extern unsigned long __liballocs_aborted_unknown_storage;
-extern unsigned long __liballocs_hit_heap_case;
-extern unsigned long __liballocs_hit_alloca_case;
-extern unsigned long __liballocs_hit_stack_case;
-extern unsigned long __liballocs_hit_static_case;
-extern unsigned long __liballocs_aborted_unindexed_heap;
-extern unsigned long __liballocs_aborted_unindexed_alloca;
-extern unsigned long __liballocs_aborted_unrecognised_allocsite;
 
 void print_exit_summary(void) __attribute__((visibility("hidden")));
+void __liballocs_forget_allocators(const void *begin, const void *end) __attribute__((visibility("hidden")));
 
 /* We're allowed to malloc, thanks to __private_malloc(), but we 
  * we shouldn't call strdup because libc will do the malloc. */
@@ -242,7 +234,7 @@ void __notify_free(void *dest);
 static struct uniqtype *get_type(void *obj) \
 { \
 	struct uniqtype *out; \
-	struct liballocs_err *err = get_info(obj, NULL, &out, \
+	struct liballocs_err *err = get_info_counted(obj, NULL, &out, \
 		NULL, NULL, NULL); \
 	if (err) return NULL; \
 	return out; \

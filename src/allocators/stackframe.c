@@ -27,10 +27,12 @@ static liballocs_err_t get_info(void * obj, struct big_allocation *b,
 	struct uniqtype **out_type, void **out_base, 
 	unsigned long *out_size, const void **out_site);
 	
+COUNT_QUERIES(__stackframe_allocator, get_info)
 struct allocator __stackframe_allocator = {
 	.name = "stackframe",
 	.is_cacheable = 0,
-	.get_info = get_info
+	.get_info = get_info_counted,
+	.get_count = get_info_get_count
 };
 
 static _Bool trying_to_initialize;
@@ -174,7 +176,6 @@ static liballocs_err_t get_info(void *obj, struct big_allocation *b,
 	struct uniqtype **out_type, void **out_base, 
 	unsigned long *out_size, const void** out_site)
 {		
-	++__liballocs_hit_stack_case;
 	liballocs_err_t err;
 #define BEGINNING_OF_STACK ((uintptr_t) MAXIMUM_USER_ADDRESS)
 	// we want to walk a sequence of vaddrs!
@@ -349,7 +350,6 @@ out_success:
 	return NULL;
 abort_stack:
 	if (!err) err = &__liballocs_err_unknown_stack_walk_problem;
-	++__liballocs_aborted_stack;
 	return err;
 }
 #define maximum_vaddr_range_size (4*1024) // HACK
