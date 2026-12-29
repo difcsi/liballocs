@@ -72,11 +72,12 @@ static set<codeful_name>
 get_names_depended_on(vector<allocsite>::const_iterator begin, vector<allocsite>::const_iterator end)
 {
 	set<codeful_name> retval;
+	set<Dwarf_Off> walked;
 	for (auto i_a = begin; i_a != end; ++i_a)
 	{
 		auto& initial_t = i_a->found_type;
 		walk_type(initial_t, iterator_base::END,
-		[&retval](iterator_df<type_die> t, iterator_df<program_element_die> reason) -> bool {
+		[&retval, &walked](iterator_df<type_die> t, iterator_df<program_element_die> reason) -> bool {
 			/* NOTE: we will get called for every type, including void.
 			 * Our job is to decide whether we depend on this type,
 			 * and whether we need to recurse. */
@@ -98,9 +99,9 @@ get_names_depended_on(vector<allocsite>::const_iterator begin, vector<allocsite>
 			}
 			if (t && t != t->get_concrete_type()) return true; // don't add anything, but keep going
 			// we need this one
-			auto p = retval.insert(codeful_name(t));
-			if (!p.second) return false; // we've already added it; stop now
-			return true; // keep going
+			retval.insert(codeful_name(t));
+			// stop only at the same DIE: another type of this name may refer to types of other names
+			return !t || walked.insert(t.offset_here()).second;
 		});
 	}
 	return retval;
