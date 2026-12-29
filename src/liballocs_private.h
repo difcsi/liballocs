@@ -261,11 +261,7 @@ static struct uniqtype *get_type(void *obj) \
 #define CALL_INSTR_LENGTH 5 /* FIXME: sysdep */
 
 extern void *__liballocs_rt_uniqtypes_obj;
-extern ElfW(Sym) *__liballocs_rt_uniqtypes_dynsym;
-extern ElfW(Word) *__liballocs_rt_uniqtypes_gnu_hash;
-extern unsigned char *__liballocs_rt_uniqtypes_dynstr;
 
-void update_rt_uniqtypes_obj(void *handle, void *old_base);
 void init_rt_uniqtypes_obj(void);
 
 extern struct uniqtype *pointer_to___uniqtype__void;
