@@ -28,13 +28,16 @@ liballocs_err_t __liballocs_extract_and_output_alloc_site_and_type(
 void *
 __liballocs_get_base(void *obj)
 {
-	const void *out;
+	const void *out = NULL;
 	/* Try the cache first. */
+	__liballocs_lock();
 	struct __liballocs_memrange_cache_entry_s *hit =
 		__liballocs_memrange_cache_lookup_notype(&__liballocs_ool_cache,
 			obj, 0);
 	/* We only want depth-0 cached memranges, i.e. leaf-level. */
-	if (hit && hit->depth == 0) return (void*) hit->obj_base;
+	if (hit && hit->depth == 0) out = hit->obj_base;
+	__liballocs_unlock();
+	if (out) return (void*) out;
 	/* No hit, so do the full query. */
 	size_t sz = 0;
 	struct uniqtype *t = NULL;
@@ -43,9 +46,14 @@ __liballocs_get_base(void *obj)
 		&sz, NULL, NULL);
 	if (err && err != &__liballocs_err_unrecognised_alloc_site) return NULL;
 	/* We can cache the alloc base and size. */
-	if (a && a->is_cacheable) __liballocs_cache_with_type(&__liballocs_ool_cache,
-		out, (char*) out + sz, t ? t : pointer_to___uniqtype____uninterpreted_byte,
-		0, 1, out);
+	if (a && a->is_cacheable)
+	{
+		__liballocs_lock();
+		__liballocs_cache_with_type(&__liballocs_ool_cache,
+			out, (char*) out + sz, t ? t : pointer_to___uniqtype____uninterpreted_byte,
+			0, 1, out);
+		__liballocs_unlock();
+	}
 	return (void*) out;
 }
 void *__liballocs_get_alloc_base(void *obj) __attribute__((alias("__liballocs_get_base")));
