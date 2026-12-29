@@ -79,6 +79,16 @@ case "$( file "$inputfile" | grep reloc )" in
         ;;
 esac
 
+# marks source text, which can look like disassembly. objdump escapes control characters in it.
+source_mark='#source#'
+if objdump --help | grep -q -- '--source-comment'; then
+    source_opts=(-S "--source-comment=$source_mark")
+else
+    source_opts=()
+    echo "Warning: reading no source text, as objdump has no --source-comment (binutils 2.34 has it)." \
+        "A call that begins on an earlier line than its allocation type is recorded for may get no type" 1>&2
+fi
+
 apply_relocs () {
     # We can only identify callees if we know how call sites are relocated,
     # e.g. R_X86_64_PC32 <malloc>.
@@ -88,7 +98,8 @@ apply_relocs () {
     # will merge that reloc info into the line. 
     # We do it in the most stupid wqay possible: 
     # delete newlines preceding reloc info.
-    tr '\n' '\f' | sed 's/\f\([[:blank:]]*[0-9a-f]\+: R\)/\1/g' | tr '\f' '\n'
+    # Source text can have form feeds of its own.
+    tr '\n\f' '\f ' | sed 's/\f\([[:blank:]]*[0-9a-f]\+: R\)/\1/g' | tr '\f' '\n'
 }
 
 # get allocation sites in "address sym offset" form
@@ -105,7 +116,7 @@ echo "$allocsites_tmpfile"
 
 # read the whole objdump to a temporary file, to avoid re-disassembling
 get_objdump () {
-objdump --line-numbers --prefix-addresses --show-raw-insn ${disassembly_opts} -S "$inputfile" | \
+objdump --line-numbers --prefix-addresses --show-raw-insn ${disassembly_opts} "${source_opts[@]}" "$inputfile" | \
    apply_relocs
 }
 make_objdump_tmpfile () {

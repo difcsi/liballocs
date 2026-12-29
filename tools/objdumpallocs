@@ -134,6 +134,6 @@ escaped_meta_instr_regexp="$( echo "$meta_instr_regexp" | sed 's/\\/\\\\/g' )"
 #
 #echo rm -f "$oldstyle_tmpfile" "$gawk_tmpfile"
 
-get_objdump | "$(dirname "$0")"/objdumpmeta.awk \
+get_objdump | "$(dirname "$0")"/objdumpmeta.awk -vsource_mark="$source_mark" \
    -vdebug=0 -vmeta_instr_regexp_cmdline="$escaped_meta_instr_regexp" | \
    LC_ALL=C sort -s -t$'\t' -k5 -k6 | format_output

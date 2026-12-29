@@ -33,6 +33,19 @@ BEGIN {
 }
 
 # The format of objdump output we see has a few kinds of lines.
+source_mark != "" && index($0, source_mark) == 1 {
+    if (debug) printf("source  : %s\n", $0) >"/dev/stderr";
+    if (start_new_source_fragment) {
+        start_new_source_fragment = 0;
+        source_fragment="";
+        source_offset=0;
+    }
+    source_fragment = source_fragment "\n" substr($0, length(source_mark) + 1);
+    source_offset += 1;
+    state=1;
+    next
+}
+
 /.*:[[:blank:]]*file format [-a-zA-Z0-9_]*$/ {
     state=0
     if (debug) printf("header  : %s\n", $0) >"/dev/stderr";
