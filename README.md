@@ -303,9 +303,8 @@ cache says why a line could not be read. The other limits are:
 * If a macro is defined with a `-D` option, or in a generated or other
   header that is not in the directory, it can change the size of an
   allocation without being noticed, so that this gets a wrong type.
-* It works only for C on 64-bit x86, and not if the binary was built with
-  link-time optimisation (`-flto`) or its debugging information went
-  through `dwz`. Many distributions do one or both to most packages.
+* It works only for C on 64-bit x86, and not if the debugging information
+  went through `dwz`, as that of many distributions' packages does.
 * It finds no allocating calls in a static program, in a binary built in
   a directory with a space in its name, or if the `objdump` you have is
   too old for the compiler's DWARF 5, as version 2.38 is for clang's
@@ -313,12 +312,15 @@ cache says why a line could not be read. The other limits are:
 * Two allocations on one source line that have different types get none,
   and neither does a line that also calls something through a pointer.
 * If the linker or `gcc -O2` merges functions, because their code is the
-  same, their allocations get no type. The debugging information doesn't
-  say that `gcc` did so. It shows where the source names another function
-  than the one that is called, but not in two cases, where **the type can
-  be wrong**: if the function that is gone was called from one that a macro
-  defines, and that was merged too, or if only its address was used and the
-  binary has no symbol table.
+  same, their allocations get no type. With `-flto` this is common. The
+  debugging information doesn't say that `gcc` did so. It shows where the
+  source names another function than the one that is called, but not in
+  two cases, where **the type can be wrong**: if the function that is gone
+  was called from one that a macro defines, and that was merged too, or if
+  only its address was used and the binary has no symbol table.
+* If `gcc` inlines an allocation function that calls `malloc()` in two
+  places, as it often does with `-flto`, what it allocates gets no type,
+  though the line is counted.
 * Often only the start of the memory is described, for example a struct
   but not the text behind it.
 * A type that the source uses only in a `sizeof` is not in the debugging
