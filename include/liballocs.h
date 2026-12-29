@@ -876,6 +876,11 @@ static inline void __liballocs_detach_manual_dealloc_policy(const void *obj)
 }
 #endif
 
+/* Call 'fn' with the address range of each file that is unloaded, before its addresses
+ * can be reused. Return 0 if there is no room for another. We hold locks during the call,
+ * so 'fn' must not call us, malloc() or libdl, nor map or unmap memory. */
+_Bool __liballocs_register_file_unload_callback(void (*fn)(const void *begin, const void *end));
+
 struct uniqtype *__liballocs_get_or_create_array_type(struct uniqtype *element_t, unsigned array_len);
 struct uniqtype *__liballocs_get_or_create_unbounded_array_type(struct uniqtype *element_t);
 
