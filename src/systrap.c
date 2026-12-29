@@ -223,6 +223,9 @@ long openat_replacement(struct generic_syscall *s, post_handler *post)
 	return ret;
 }
 
+#ifndef CLONE_CLEAR_SIGHAND
+#define CLONE_CLEAR_SIGHAND 0x100000000ULL
+#endif
 /* We own SIGILL: every trapped syscall is a ud2. The preload's signal() and
  * sigaction() refuse to replace our handler, but other paths (sysv_signal,
  * sigset, raw syscall) reach rt_sigaction directly, so turn any change of
@@ -231,7 +234,26 @@ void __systrap_pre_handling(struct generic_syscall *gsp)
 {
 	if (gsp->syscall_number == SYS_rt_sigaction
 			&& (int) gsp->args[0] == /*SIGILL*/ 4
-			&& gsp->args[1] != 0) gsp->args[1] = 0;
+			&& gsp->args[1] != 0)
+	{
+		/* Not a reset: a posix_spawn child does those, in our memory. */
+		void *handler = *(void **) gsp->args[1];
+		if (handler != /* SIG_DFL */ (void*) 0 && handler != /* SIG_IGN */ (void*) 1)
+			__systrap_set_sigill_handler((void (*)(int, void *, void *)) handler);
+		gsp->args[1] = 0;
+	}
+	/* Nor may a new process start without our handler. */
+	if (gsp->syscall_number == SYS_clone3 && gsp->args[0]
+			&& (*(unsigned long long *) gsp->args[0] & CLONE_CLEAR_SIGHAND))
+	{
+		static __thread unsigned long long args[16]; /* the program's may be read-only */
+		if ((unsigned long) gsp->args[1] <= sizeof args)
+		{
+			__builtin_memcpy(args, (void*) gsp->args[0], gsp->args[1]);
+			args[0] &= ~CLONE_CLEAR_SIGHAND;
+			gsp->args[0] = (long) args;
+		}
+	}
 }
 
 static int maybe_trap_map_cb(struct maps_entry *ent, char *linebuf, void *interpreter_fname_as_void)
