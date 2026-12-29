@@ -16,6 +16,7 @@
 #include "relf.h"
 #define CURRENT_ALLOC_VARS_QUALIFIERS static /* we run before TLS is working! see comment below*/
 #define CURRENT_ALLOC_VARS_QUALIFIERS_POST
+#define ALLOC_EVENT_THREAD_LOCAL /* ditto */
 #include "donald.h"
 #include "asmutil.h"
 // #define __liballocs_extract_and_output_alloc_site_and_type extract_and_output_alloc_site_and_type
