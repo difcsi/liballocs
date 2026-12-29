@@ -15,7 +15,6 @@ DAMAGED = "damaged file"
 URLS_UNSET = "DEBUGINFOD_URLS is not set"
 CLIENT_MISSING = "debuginfod-find not found, install the debuginfod package"
 TOOK_TOO_LONG = "took over 30 minutes"
-WENT_THROUGH_DWZ = "its debug info went through dwz, so allocation types can't be told"
 NO_CALL = "found no allocating call that it can work out"
 NOT_X86_64 = "allocation types can be told only for 64-bit x86 binaries"
 SKIPPED = "skipped: "
@@ -347,10 +346,10 @@ def find_shared_file(debug_info, is_local, build_id, work):
     except Failure as e:
         raise Failure(SHARED_FILE + str(e))
 
-def run_undwz(work, *files):
+def run_undwz(work, *arguments):
     with tempfile.TemporaryFile(dir=work) as out, tempfile.TemporaryFile(dir=work) as err:
         try:
-            status = run_guarded([sys.executable, "-I", TOOLS + "/undwz.py"] + list(files), ENV, out, err)
+            status = run_guarded([sys.executable, "-I", TOOLS + "/undwz.py"] + list(arguments), ENV, out, err)
         except subprocess.TimeoutExpired:
             raise Failure(TOOK_TOO_LONG)
         out.seek(0)
@@ -367,12 +366,12 @@ def run_undwz(work, *files):
 def without_dwz(debug_info, is_local, work, sources):
     """The debug info in the form it had before dwz, as far as the generators need that."""
     merged = work + "/merged"
-    status, build_id = run_undwz(work, debug_info.realpath, merged)
-    if sources and status != NOTHING_TO_DO:
-        raise Failure(SKIPPED + WENT_THROUGH_DWZ)
+    # an allocation's type is looked for only in the unit of the call
+    options = ["--whole"] * bool(sources)
+    status, build_id = run_undwz(work, *options, debug_info.realpath, merged)
     if status == SHARED_FILE_NEEDED:
         shared = find_shared_file(debug_info, is_local, build_id, work)
-        status, _ = run_undwz(work, debug_info.realpath, shared.realpath, merged)
+        status, _ = run_undwz(work, *options, debug_info.realpath, shared.realpath, merged)
     return debug_info if status == NOTHING_TO_DO else Binary(merged)
 
 def symlink(target, path):
@@ -396,7 +395,7 @@ def make_metadata(binary, original, debug_info, kinds, work, log, sources):
         stem = base + name
         if ALLOCSITE_KINDS in kinds:
             # objdumpallocs doesn't follow symlinks, and alloctypes looks for .allocs by the binary's real path
-            shutil.copyfile(binary.realpath, name)
+            shutil.copyfile(original.realpath, name)
             symlink(stem + ".allocs", base + os.path.realpath(name) + ".allocs")
         else:
             symlink(original.realpath, name)
@@ -495,7 +494,7 @@ def generate(binary, work, log_name, sources, existing):
     had_dwz = readable is not debug_info
     has_sites = any(s.startswith(".allocs_src") for s in binary.sections)
     # alloctypes can take a type that dwz moved for another one of the same name
-    kinds = KINDS + ALLOCSITE_KINDS if (has_sites or sources) and not had_dwz else KINDS
+    kinds = KINDS + ALLOCSITE_KINDS if sources or has_sites and not had_dwz else KINDS
     if sys.stderr and sys.stderr.isatty():
         print("%s: making metadata, this can take minutes" % binary.path, file=sys.stderr, flush=True)
     with open(log_name, "w+b", buffering=0) as log:
@@ -509,7 +508,7 @@ def generate(binary, work, log_name, sources, existing):
             made = None
         outcome = made and (describe_types(work, log_name, sources, existing) if sources else MADE)
         if outcome:
-            if has_sites and had_dwz:
+            if has_sites and had_dwz and not sources:
                 print("%s: no allocation sites, because its debug info went through dwz" % binary.path, file=sys.stderr, flush=True)
             return made, outcome
         log.seek(0)

@@ -170,7 +170,8 @@ class UnitReader:
             return self.info.link_step.merged(self.info, self.tree)
         functions = [entry for entry in unit.root.children if entry.tag == "subprogram"]
         defined = {}
-        for entry in functions:
+        # dwz can put the entry that has the code, but no name, before the one with the name
+        for entry in sorted(functions, key=lambda entry: not entry.name):
             if "declaration" not in entry.attributes:
                 for name in unit.names_of(entry):
                     defined.setdefault(name, {unit.root.offset: entry})
