@@ -30,7 +30,8 @@ static liballocs_err_t get_info(void * obj, struct big_allocation *b,
 struct allocator __stackframe_allocator = {
 	.name = "stackframe",
 	.is_cacheable = 0,
-	.get_info = get_info
+	.get_info = get_info,
+	.walk_allocations = __liballocs_walk_child_bigallocs /* only the frames with allocas */
 };
 
 static _Bool trying_to_initialize;

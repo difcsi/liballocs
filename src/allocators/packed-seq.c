@@ -418,7 +418,9 @@ static int walk_allocations(struct alloc_tree_pos *pos,
 		0, bitmap_start_idx);
 	unsigned long n = bitmap_pre_count;
 	unsigned long cur_bit_idx;
-	unsigned long next_bit_idx = bitmap_start_idx;
+	unsigned long next_bit_idx = bitmap_find_first_set1_geq_l(
+		seq->starts_bitmap, seq->starts_bitmap + seq->starts_bitmap_nwords,
+		bitmap_start_idx, NULL);
 	/* Iterate over set bits. */
 	unsigned long found;
 	bitmap_word_t test_bit;

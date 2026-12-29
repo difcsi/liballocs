@@ -157,6 +157,9 @@ void *__private_nommap_realloc(void*, size_t);
 void __private_nommap_free(void *);
 extern struct allocator __private_nommap_malloc_allocator;
 
+int __liballocs_walk_child_bigallocs(struct alloc_tree_pos *pos, walk_alloc_cb_t *cb,
+	void *arg, void *begin, void *end) __attribute__((visibility("hidden")));
+
 extern FILE *stream_err;
 FILE *get_stream_err(void);
 /* Not fprintf: that takes the stream's lock, and we print from signal
