@@ -68,6 +68,11 @@ struct big_allocation
 };
 #define BIGALLOC_IN_USE(b) ((b)->begin && (b)->end)
 #define NBIGALLOCS 32768
+#define WALK_BATCH 64
+/* Is the bigalloc we are walking still there? The caller holds the lock. */
+#define __liballocs_pos_is_live(pos) \
+	(BIGALLOC_IN_USE(BOU_BIGALLOC_NOCHECK_((pos)->bigalloc_or_uniqtype)) \
+	 && BOU_BIGALLOC_NOCHECK_((pos)->bigalloc_or_uniqtype)->begin == (pos)->base)
 #ifdef IN_LIBALLOCS_DSO
 #define BIDX(idx) ((struct big_allocation *)((idx) ? &big_allocations[(idx)] : NULL))
 #define IDXB(b)   ((b) ? (b) - &big_allocations[0] : 0)

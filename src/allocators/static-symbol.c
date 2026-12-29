@@ -424,10 +424,69 @@ static const char *get_name(void *obj, char *namebuf, size_t buflen)
 	}
 	return (ret > 0) ? namebuf : NULL;
 }
+static int walk_allocations(struct alloc_tree_pos *pos, walk_alloc_cb_t *cb, void *arg,
+	void *begin, void *end)
+{
+	struct big_allocation *b = BOU_BIGALLOC(pos->bigalloc_or_uniqtype);
+	struct
+	{
+		void *base;
+		void *end;
+		struct uniqtype *t;
+		const void *site;
+		unsigned idx;
+	} batch[WALK_BATCH];
+	unsigned n;
+	unsigned i_rec = 0;
+	do
+	{
+		n = 0;
+		__liballocs_lock();
+		struct big_allocation *segment_bigalloc = !__liballocs_pos_is_live(pos) ? NULL
+			: (b->allocated_by == &__static_section_allocator) ? BIDX(b->parent) : b;
+		struct allocs_file_metadata *file = (segment_bigalloc
+				&& segment_bigalloc->allocated_by == &__static_segment_allocator)
+			? BIDX(segment_bigalloc->parent)->allocator_private : NULL;
+		if (!file) { __liballocs_unlock(); return 0; }
+		struct segment_metadata *segment = segment_bigalloc->allocator_private;
+		unsigned nrecs = segment->metavector ? segment->metavector_size / sizeof (union sym_or_reloc_rec) : 0;
+		for (; i_rec < nrecs && n < WALK_BATCH; ++i_rec)
+		{
+			union sym_or_reloc_rec *rec = &segment->metavector[i_rec];
+			ElfW(Sym) *symtab = rec->is_reloc ? NULL
+				: (rec->sym.kind == REC_DYNSYM) ? file->m.dynsym
+				: (rec->sym.kind == REC_SYMTAB) ? file->m.symtab : file->extrasym;
+			if (!rec->is_reloc && !symtab) continue;
+			char *base = (char*) file->m.l->l_addr + vaddr_from_rec(rec, file);
+			if ((uintptr_t) base < (uintptr_t) begin) continue;
+			if ((uintptr_t) base >= (uintptr_t) end) break;
+			batch[n].base = base;
+			batch[n].end = base + (rec->is_reloc ? rec->reloc.size : symtab[rec->sym.idx].st_size);
+			batch[n].t = rec->is_reloc ? pointer_to___uniqtype____uninterpreted_byte
+				: (struct uniqtype *)(((uintptr_t) rec->sym.uniqtype_ptr_bits_no_lowbits) << 3);
+			batch[n].site = file->m.load_site;
+			batch[n++].idx = i_rec;
+		}
+		__liballocs_unlock();
+		for (unsigned i = 0; i < n; ++i)
+		{
+			struct alloc_tree_link link = {
+				.container = { pos->base, pos->bigalloc_or_uniqtype },
+				.containee_coord = 1 + batch[i].idx,
+				.containee_end = batch[i].end
+			};
+			int ret = cb(NULL, batch[i].base, batch[i].t, batch[i].site, &link, arg);
+			if (ret) return ret;
+		}
+	} while (n == WALK_BATCH);
+	return 0;
+}
+
 struct allocator __static_symbol_allocator = {
 	.name = "static-symbol",
 	.is_cacheable = 1,
 	.get_info = __static_symbol_allocator_get_info,
 	.get_type = get_type,
-	.get_name = get_name
+	.get_name = get_name,
+	.walk_allocations = walk_allocations
 };

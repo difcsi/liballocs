@@ -44,10 +44,11 @@ size_t MKIDENT(__real_, dlmalloc_usable_size)(void *userptr);
 __attribute__((visibility("hidden")))
 struct allocator MKIDENT(__private_, malloc_allocator) = (struct allocator) {
 #ifdef NOMMAP
-	.name = "liballocs private no-mmap malloc"
+	.name = "liballocs private no-mmap malloc",
 #else
-	.name = "liballocs private malloc"
+	.name = "liballocs private malloc",
 #endif
+	.walk_allocations = __liballocs_walk_child_bigallocs
 };
 
 #ifdef NOMMAP
