@@ -189,7 +189,7 @@ static unsigned long notify_copy_for_type(void *dest, const void *src, unsigned 
 }
 
 // Similar to __liballocs_get_alloc_type but should not generate any errors
-static struct uniqtype *try_get_alloc_type(void *obj)
+static struct uniqtype *try_get_alloc_type(void *obj, unsigned long *out_size)
 {
 	struct big_allocation *maybe_the_allocation;
 	struct allocator *a = leaf_allocator_claiming(obj, &maybe_the_allocation);
@@ -202,7 +202,7 @@ static struct uniqtype *try_get_alloc_type(void *obj)
 
 	struct uniqtype *type;
 	struct liballocs_err *err = a->get_info((void *) obj, maybe_the_allocation,
-		&type, NULL, NULL, NULL);
+		&type, NULL, out_size, NULL);
 
 	__liballocs_unrecognised_heap_alloc_sites.count = unrecognized_heap_alloc_site_count;
 	if (err) return NULL;
@@ -217,7 +217,7 @@ void __notify_copy(void *dest, const void *src, unsigned long n)
 	// Is it too expansive ?? Do we really need to loop ?
 	while (n >= sizeof(void *))
 	{
-		struct uniqtype *typ = try_get_alloc_type(dest);
+		struct uniqtype *typ = try_get_alloc_type(dest, NULL);
 		if (!typ)
 		{
 			debug_printf(1, "No type information for copied memory at %p\n", dest);
@@ -233,8 +233,11 @@ void __notify_copy(void *dest, const void *src, unsigned long n)
 void __notify_free(void *dest)
 {
 	if (!__liballocs_is_initialized) return; // Do nothing until initialized
-	struct uniqtype *typ = try_get_alloc_type(dest);
+	unsigned long size = 0;
+	struct uniqtype *typ = try_get_alloc_type(dest, &size);
 	if (!typ) return;
-	notify_copy_for_type(dest, NULL, UNIQTYPE_SIZE_IN_BYTES(typ), typ);
+	/* a heap array's type has no length */
+	if (size > UNIQTYPE_SIZE_IN_BYTES(typ)) size = UNIQTYPE_SIZE_IN_BYTES(typ);
+	notify_copy_for_type(dest, NULL, size, typ);
 }
 
