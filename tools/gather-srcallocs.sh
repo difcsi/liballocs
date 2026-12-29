@@ -57,6 +57,19 @@ rewrite_relative_src_filenames () {
     done
 }
 
+add_reconstructed () {
+    # passes on the source-level lines of $obj, and those that its debug info and source give for the other source files
+    if [[ "$our_name_frag" != allocs ]] || [[ -z "$RECONSTRUCT_SOURCES" ]]; then cat; return; fi
+    known="$( cat )"
+    echo "$known"
+    echo "$known" | $(dirname "$0")/lang/c/bin/c-reconstruct-srcallocs "$obj" "$all_obj_allocs_file" "$RECONSTRUCT_SOURCES" || \
+        echo "Warning: no allocation types from the source of $obj, see the message above" 1>&2
+}
+
+if [[ "$our_name_frag" == allocs ]] && [[ -n "$RECONSTRUCT_SOURCES" ]] && [[ ! -s "$all_obj_allocs_file" ]]; then
+    echo "Warning: no allocation types from the source, as $all_obj_allocs_file lists no call (objdumpallocs finds none in a static binary)" 1>&2
+fi
+
 # For each linked binary file (probably just one!), do a per-CU loop
 # where we iterate over CUs and dispatch to a per-language allocs-gatherer.
 # HOWEVER, the linked binary may contain a .allocs_srcallocs section...
@@ -64,6 +77,7 @@ rewrite_relative_src_filenames () {
 # hurt if there are duplicates between these sources of data.
 cat "$all_obj_allocs_file" | cut -f1 | sort | uniq | while read obj rest; do
     echo "Saw line $obj $rest" 1>&2
+    {
     embedded_info="$( ${OBJCOPY:-objcopy} -Obinary -j.allocs_src${our_name_frag} "$obj" /dev/stdout )"
     echo "Embedded info is \`$embedded_info'" 1>&2
     # We dropped the step of rewriting uniqtype names s.t. base type names are canonicalised.
@@ -85,4 +99,5 @@ cat "$all_obj_allocs_file" | cut -f1 | sort | uniq | while read obj rest; do
         esac
     done
     echo "$embedded_info"
+    } | add_reconstructed
 done | pad_numbers | LC_ALL=C sort -t$'\t' -k1 -k2 | uniq        #use_src_realpaths | 

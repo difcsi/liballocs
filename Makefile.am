@@ -260,7 +260,7 @@ contrib_installed = $(librunt)/include $(libmallochooks)/include $(elftin)/xwrap
   $(patsubst -I%,%,$(filter -I%,$(LIBALLOCSTOOL_CFLAGS))) $(cil_install)/bin $(cil_install)/lib
 
 install-data-local:
-	$(MKDIR_P) $(inst)/lib $(inst)/tools/lang/c/bin $(inst)/tools/lang/c/lib $(DESTDIR)$(libdir) $(DESTDIR)$(bindir)
+	$(MKDIR_P) $(inst)/lib $(inst)/tools/lang/c/bin $(inst)/tools/lang/c/lib $(inst)/tools/lang/c/reconstruct $(DESTDIR)$(libdir) $(DESTDIR)$(bindir)
 	for f in $(installed_libs); do $(INSTALL_DATA) lib/$$f $(DESTDIR)$(libdir)/$$f && \
 	  ln -sf $(libdir)/$$f $(inst)/lib/$$f || exit 1; done
 	$(INSTALL_PROGRAM) lib/allocsld.so $(inst)/lib/
@@ -273,6 +273,7 @@ install-data-local:
 	  $(INSTALL_DATA) Makefile.meta stubgen.h $(inst)/tools/ && \
 	  $(INSTALL_SCRIPT) lang/c/bin/* $(inst)/tools/lang/c/bin/ && \
 	  $(INSTALL_DATA) lang/c/lib/* $(inst)/tools/lang/c/lib/ && \
+	  $(INSTALL_DATA) lang/c/reconstruct/*.py $(inst)/tools/lang/c/reconstruct/ && \
 	  $(INSTALL_DATA) lang/c/base-type-equivs.txt $(inst)/tools/lang/c/
 	cp --parents tools/lang/c/*/*.cmxs $(inst)/
 	cd $(abs_top_srcdir) && cp -RL --parents $(patsubst $(abs_top_srcdir)/%,%,$(contrib_installed)) $(inst)/
