@@ -175,7 +175,7 @@ ALLOCSLD_OBJS := meta-dso.o err.o  # in one-DSO builds, these will be in allocsl
 # constraints of allocsld objs: must not use TLS, ...
 # constraints of allocsld: must be free of UNDs? free of via-PLT calls?
 CORE_OBJS := cache.o allocsites.o pageindex.o addrlist.o uniqtype-bfs.o \
-  meta-dso-util.o uniqtype-util.o counters.o rt-uniqtypes.o util.o private-libc.o query.o walk.o \
+  meta-dso-util.o meta-fetch.o uniqtype-util.o counters.o rt-uniqtypes.o util.o private-libc.o query.o walk.o \
   init.o $(filter-out user2hook.o,$(MALLOCHOOKS_OBJS)) \
   $(patsubst $(srcdir)/allocators/%.c,allocators/%.o,$(wildcard $(srcdir)/allocators/*.c))
 ifeq ($(LIBALLOCS_ONE_DSO),)
@@ -263,6 +263,8 @@ nommap-dlmalloc.o: dlmalloc.c
 # from IR definitions of the stuff we just renamed
 nommap-dlmalloc-ext.o: dlmalloc-ext.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+# part of it runs in child processes that share our memory
+meta-fetch.o: CFLAGS += -fno-stack-protector
 comma := ,
 PRIVATE_MALLOC_WRAPPED_LDFLAGS := $(foreach s, \
   dlmalloc dlcalloc dlfree dlrealloc dlmemalign dlposix_memalign dlmalloc_usable_size,\
@@ -431,10 +433,8 @@ clean:
 	rm -f *.o */*.o $(filter-out liballocs.so,$(wildcard *.so)) *.d */*.d *.a *_fast.c
 	rm -r allocators
 
-.PHONY: install
-install: all
-	${INSTALL} liballocs_preload.so $(srcdir)/liballocs.so liballocs_dummyweaks.so ${libdir}
-	${INSTALL_DATA} liballocs_preload.a liballocs.a ${libdir}
+.PHONY: install uninstall
+install uninstall: ; # done by the top-level Makefile, from lib/
 
 vpath %.h $(srcdir)/%.h
 

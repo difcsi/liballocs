@@ -172,6 +172,14 @@ hello-via-wrapper \
 hello-environ \
 ifunc
 endef
+ifeq ($(shell command -v debuginfod-find 2>/dev/null),)
+# checkall still has it, to say why, but the loop in 'default' must not run it
+cases := $(filter-out fetch-meta,$(cases))
+checkrun-fetch-meta:
+	@echo "fetch-meta: skipped, debuginfod-find is not on PATH"
+else
+exit-zero-case-names += fetch-meta
+endif
 $(foreach case,$(exit-zero-case-names),$(eval $(call exit-zero-case,$(case))))
 # disabled above:
 # ld-so-malloc \
@@ -231,6 +239,7 @@ clean: # (delete anything whose name is a prefix of a .c file's and doesn't cont
 	find -name '*.cil.c' -o \
 	     -name '*.allocs' -o -name '*.so' -o -name '*.ltrans.out' -o \
 	     -name '*.allocstubs.c' -o -name '*.fixuplog' | xargs rm -f
+	rm -rf fetch-meta/srv fetch-meta/cache
 
 .PHONY: unit-tests
 unit-tests:

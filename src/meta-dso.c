@@ -31,6 +31,10 @@ const char *ensure_meta_base(void)
 	return meta_base;
 }
 
+/* Not there in allocsld, which lacks the libc functions they need. */
+extern const char *meta_user_cache_dir_to_read(void) __attribute__((weak));
+extern _Bool is_only_ours(const struct stat *statbuf) __attribute__((weak));
+
 #define PATH_BUFFER_SIZE 4096
 
 __attribute__((visibility("hidden")))
@@ -60,39 +64,20 @@ const char *meta_libfile_name_by_path(const char *objname, char *outbuf, size_t 
 	return outbuf;
 }
 __attribute__((visibility("hidden")))
-const char *meta_libfile_name_by_build_id(char build_id[20], char *outbuf, size_t outbuf_len)
+const char *meta_libfile_name_by_build_id(const char *base, char build_id[20], char *outbuf, size_t outbuf_len)
 {
-	ensure_meta_base();
-	unsigned bytes_left = outbuf_len - 1;
-	outbuf[0] = '\0';
-	bytes_left--;
-
-	// append the uniqtypes base path
-	strncat(outbuf, meta_base, bytes_left);
-	bytes_left -= (bytes_left < meta_base_len) ? bytes_left : meta_base_len;
-	// append the infix we use for build-ID-based naming
-#define BUILD_ID_INFIX "/.build-id/"
-	strncat(outbuf, BUILD_ID_INFIX, bytes_left);
-	bytes_left -= (bytes_left < sizeof BUILD_ID_INFIX - 1) ? bytes_left : sizeof BUILD_ID_INFIX - 1;
-
-	/* Now append the build ID, as hex characters NOT the binary blob we have.
+	/* We print the build ID as hex characters NOT the binary blob we have.
 	 * Also note the slash: we separate out the first two chars of the hex string. */
-	snprintf(outbuf + strlen(outbuf),
-		bytes_left,
+	int len = snprintf(outbuf, outbuf_len, "%s/.build-id/"
 		"%02hhx/%02hhx%02hhx%02hhx%02hhx" "%02hhx%02hhx%02hhx%02hhx%02hhx"
-		"%02hhx%02hhx%02hhx%02hhx%02hhx"  "%02hhx%02hhx%02hhx%02hhx%02hhx",
+		"%02hhx%02hhx%02hhx%02hhx%02hhx"  "%02hhx%02hhx%02hhx%02hhx%02hhx"
+		META_OBJ_SUFFIX, base,
 		build_id[0], build_id[1], build_id[2], build_id[3], build_id[4],
 		build_id[5], build_id[6], build_id[7], build_id[8], build_id[9],
 		build_id[10], build_id[11], build_id[12], build_id[13], build_id[14],
 		build_id[15], build_id[16], build_id[17], build_id[18], build_id[19]
 	);
-	bytes_left -= 40;
-
-	// now append the suffix
-	strncat(outbuf, META_OBJ_SUFFIX, bytes_left);
-	// no need to compute the last bytes_left
-
-	return outbuf;
+	return (len > 0 && len < outbuf_len) ? outbuf : NULL;
 }
 
 /* This is our single function for grabbing a meta-DSO. If we need the filename
@@ -109,20 +94,31 @@ int find_and_open_meta_libfile(struct allocs_file_metadata *meta)
 	 * in the hello-build-ID test case.) */
 	char zero_build_id[20]; bzero(zero_build_id, sizeof zero_build_id);
 	_Bool have_build_id = (0 != memcmp(zero_build_id, meta->m.build_id, sizeof zero_build_id));
-	/* meta_libfile_name_* want to write into a buffer, and we need up to
-	 * two of them */
-	char by_build_id[PATH_BUFFER_SIZE] = "";
-	if (have_build_id) meta_libfile_name_by_build_id(meta->m.build_id, by_build_id, sizeof by_build_id);
-	char by_path[PATH_BUFFER_SIZE] = "";
-	meta_libfile_name_by_path(objname, by_path, sizeof by_path);
-	const char *candidates[] = {
-		have_build_id ? by_build_id : by_path,
-		have_build_id ? by_path : NULL
-	};
+	const char *user_cache_dir = (have_build_id && &meta_user_cache_dir_to_read) ? meta_user_cache_dir_to_read() : NULL;
+	/* meta_libfile_name_* want to write into a buffer. One will do, as we
+	 * are only interested in one candidate at a time. */
+	char path[PATH_BUFFER_SIZE];
 	int fd_meta = -1;
-	for (int i = 0; i < sizeof candidates / sizeof candidates[0] && !!candidates[i]; ++i)
+	for (int i = 0; i < 3; ++i)
 	{
-		const char *candidate = candidates[i];
+		const char *candidate = NULL;
+		switch (i)
+		{
+			case 0:
+				if (have_build_id) candidate = meta_libfile_name_by_build_id(ensure_meta_base(),
+					meta->m.build_id, path, sizeof path);
+				break;
+			case 1:
+				path[0] = '\0';
+				meta_libfile_name_by_path(objname, path, sizeof path);
+				candidate = path;
+				break;
+			case 2:
+				if (user_cache_dir) candidate = meta_libfile_name_by_build_id(user_cache_dir,
+					meta->m.build_id, path, sizeof path);
+				break;
+		}
+		if (!candidate) continue;
 		/* open it and fstat it */
 		int fd_meta = open(candidate, O_RDONLY);
 		if (fd_meta == -1)
@@ -135,6 +131,12 @@ int find_and_open_meta_libfile(struct allocs_file_metadata *meta)
 		if (ret != 0)
 		{
 			debug_printf(1, "Could not fstat meta-DSO `%s' (%s)\n", candidate, strerror(errno));
+			close(fd_meta);
+			fd_meta = -1; continue;
+		}
+		if (i == 2 && !is_only_ours(&statbuf_meta))
+		{
+			debug_printf(0, "Declining to load meta-DSO `%s' which another user owns or can write\n", candidate);
 			close(fd_meta);
 			fd_meta = -1; continue;
 		}
