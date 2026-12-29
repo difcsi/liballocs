@@ -354,6 +354,7 @@ static inline void __generic_malloc_arena_reshaped(struct big_allocation *arena,
 	if (!info) return;
 	const uintptr_t span = MALLOC_ALIGN * BITMAP_WORD_NBITS;
 #ifndef NO_PTHREADS
+	__liballocs_lock_depth_inc();
 	int lock_ret = pthread_mutex_lock(&info->mutex);
 	assert(lock_ret == 0);
 #endif
@@ -413,6 +414,7 @@ static inline void __generic_malloc_arena_reshaped(struct big_allocation *arena,
 #ifndef NO_PTHREADS
 	lock_ret = pthread_mutex_unlock(&info->mutex);
 	assert(lock_ret == 0);
+	__liballocs_lock_depth_dec();
 #endif
 }
 
@@ -643,19 +645,12 @@ struct insert *__generic_malloc_index_reinsert_after_resize(
 		/* Re-index at the same start address. The old usable size
 		 * is the *modified* size, i.e. we modified it before
 		 * allocating it, so we pass it as the modified_size to
-		 * __generic_malloc_index_insert. */
-		// FIXME: is this right? what if new_allocptr is null?
-		ins = __generic_malloc_index_insert(a, oldinfo, userptr, requested_size,
+		 * __generic_malloc_index_insert. If the realloc failed, the chunk
+		 * is unchanged, so re-index it with the size it had. */
+		ins = __generic_malloc_index_insert(a, oldinfo, userptr, new_allocptr ? requested_size :
+				caller_usable_size_for_chunk_and_usable_size(userptr, old_usable_size),
 			__current_allocsite ? __current_allocsite : caller, sizefn);
 	}
-#ifndef NO_BIGALLOCS
-	/* Are we a bigalloc? */
-	struct big_allocation *b = __lookup_bigalloc_from_root(userptr, a, NULL);
-	if (new_allocptr == userptr && modified_size < old_usable_size && b)
-	{
-		__liballocs_truncate_bigalloc_at_end(b, (char*) userptr + modified_size);
-	}
-#endif
 	return ins;
 }
 
