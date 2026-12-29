@@ -8,10 +8,11 @@ from collections import Counter
 from typing import NamedTuple
 from debuginfo import ENV, TOOLS, Declarations, Frame, allocation_functions
 from definitions import Definitions
-from gcc import TOOL_TIME_LIMIT, expand, standard_macros
+from gcc import GNU_PRODUCER, TOOL_TIME_LIMIT, expand, standard_macros
 from includes import Unreadable, UnitFiles
 from landmarks import ALLOCATION, LISTED, SOME_CALL, CallSites, CodeLines, Landmark, is_there
 from macros import Preprocessor, UnwantedMacros
+from merged import Merged
 from names import TEXT_ENUM, TypeNames, UnitsBefore, without_text_enums
 from repair import STAND_INS, UNDECLARED, Mender
 from source import IDENTIFIER, blocks_at, cut
@@ -162,6 +163,20 @@ class UnitReader:
         return Definitions(self.tree, {e.name for e in declared if e.name}, set(self.unit.typedefs), self.files.includes.functions)
 
     @functools.cached_property
+    def merged(self):
+        """The functions of the unit that gcc may have merged others of it into."""
+        unit = self.unit
+        functions = [entry for entry in unit.root.children if entry.tag == "subprogram"]
+        defined = {}
+        for entry in functions:
+            if "declaration" not in entry.attributes:
+                for name in unit.names_of(entry):
+                    defined.setdefault(name, {unit.root.offset: entry})
+        return Merged(self.info, self.tree, [entry for entry in functions if self.info.parts_of(entry)], defined,
+            lambda entry: next((defined[name][unit.root.offset] for name in unit.names_of(entry) if name in defined), None),
+            lambda entry: unit.root.offset, lambda _, number: self.tree.find(unit.files.get(number) or "", unit.comp_dir))
+
+    @functools.cached_property
     def call_sites(self):
         return CallSites(self.unit)
 
@@ -307,6 +322,8 @@ class CallReader:
 
         The first reading decides what is open as C would with undefined names. For each decision that the result rests on there is
         another reading, with that decision the other way and the ones before it the same, and so on from there."""
+        if GNU_PRODUCER.match(self.unit.root.attributes.get("producer", "")) and self.unit_reader.merged.has(self.function):
+            return Answer((), "gcc may have merged another function into this one")
         answer, todo = None, [{}]
         for _ in range(READINGS_LIMIT):
             if not todo:

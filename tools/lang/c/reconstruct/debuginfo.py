@@ -3,6 +3,7 @@
 import bisect, functools, hashlib, math, os, re, subprocess, sys
 from collections import Counter
 from typing import NamedTuple
+from binary import Binary
 from source import IDENTIFIER
 
 TOOLS = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../.."))
@@ -176,7 +177,7 @@ def read_entries(texts):
 
 
 class LineTable:
-    """files: number -> name. sequences: (first address, end, rows), with each row as (address, file number, line).
+    """files: number -> name. sequences: (first address, end, rows), with each row as (address, file number, line, column).
 
     A sequence at address 0 is of code that the linker has removed, and is left out."""
 
@@ -185,7 +186,7 @@ class LineTable:
         self.begin_sequence()
 
     def begin_sequence(self):
-        self.file, self.line, self.start, self.address, self.rows = 1, 1, None, 0, []
+        self.file, self.line, self.column, self.start, self.address, self.rows = 1, 1, 0, None, 0, []
 
     def read(self, text):
         part = TABLE_PART.match(text)
@@ -212,7 +213,9 @@ class LineTable:
         if line:
             self.line = int(line[1])
         if "]  Special opcode" in text or "]  Copy" in text:
-            self.rows.append((self.address, self.file, self.line))
+            self.rows.append((self.address, self.file, self.line, self.column))
+        elif "]  Set column to" in text:
+            self.column = int(re.search(r"to (\d+)", text)[1])
         elif "]  Set File Name to entry" in text:
             self.file = int(re.search(r"entry (\d+)", text)[1])
         elif text.rstrip().endswith("End of Sequence"):
@@ -235,7 +238,7 @@ def read_line_tables(path):
 
 class DebugInfo:
     def __init__(self, binary):
-        self.path = find_debug_file(binary)
+        self.path, self.code = find_debug_file(binary), Binary(binary)
         self.tables = read_line_tables(self.path)
         self.unit_offsets = self.find_units()
         self.sequences = [(start, end, offset, rows)
@@ -304,11 +307,57 @@ class DebugInfo:
             entries.append(entry)
         return entries
 
-    def place_of(self, address):
-        """(file, line) of the code at this address, as addr2line has it: the last of the rows that aren't behind it."""
-        _, rows = self.sequence_at(address)
+    def row_at(self, address):
+        """The row of the line table for the code at this address, as addr2line has it: the last of those that aren't behind it."""
+        _, rows = self.sequence_at(address) or (None, [])
         i = bisect.bisect(rows, (address, math.inf)) - 1
-        return (self.unit_at(address).files.get(rows[i][1]), rows[i][2]) if i >= 0 else None
+        return rows[i] if i >= 0 else None
+
+    def place_of(self, address):
+        """(file, line) of the code at this address"""
+        row = self.row_at(address)
+        return row and (self.unit_at(address).files.get(row[1]), row[2])
+
+    @functools.cached_property
+    def ranges(self):
+        """offset -> [(start, end)] of the code of an entry that has several parts"""
+        found, first = {}, None
+        for text in output_of("readelf", "-W", "-wNR", self.path):
+            row = re.match(r" +([0-9a-f]{8}) (?:([0-9a-f]+) ([0-9a-f]+)|(<End of list>))?", text)
+            if row and row[4]:
+                first = None
+            elif row:
+                first = int(row[1], 16) if first is None else first
+                found.setdefault(first, [])
+                if row[2]:
+                    found[first].append((int(row[2], 16), int(row[3], 16)))
+        return found
+
+    def parts_of(self, entry):
+        """[(start, end)] of the code of a function"""
+        if "ranges" in entry.attributes:
+            return self.ranges.get(entry.number("ranges"), [])
+        start, end = entry.number("low_pc"), entry.number("high_pc")
+        return [(start, end)] if start and end else []
+
+    @functools.cached_property
+    def symbols(self):
+        """address -> the names of the functions there"""
+        found = {}
+        for path in {self.path, self.code.path}:
+            for text in output_of("readelf", "-W", "-s", path):
+                symbol = re.match(r" *\d+: ([0-9a-f]+) +\w+ FUNC +\w+ +\w+ +(?!UND)\w+ ([^\s@]+)", text)
+                if symbol:
+                    found.setdefault(int(symbol[1], 16), set()).add(symbol[2])
+        return found
+
+    @functools.cached_property
+    def jumps(self):
+        """address -> where functions are that are only a jump to it"""
+        found = {}
+        for address in self.symbols:
+            found.setdefault(self.code.jump(self.code.after_landing(address)), []).append(address)
+        return found
 
     def frames(self, address):
         """The function at this address and those it is inlined in, innermost first. Nothing if they aren't in the unit there."""
@@ -338,7 +387,7 @@ class Unit:
         self.files = {number: os.path.join(self.comp_dir, name) for number, name in table.files.items()}
         self.lines = {name: set() for name in self.files.values()}
         for _, _, rows in table.sequences:
-            for _, number, line in rows:
+            for _, number, line, _ in rows:
                 if number in self.files:
                     self.lines[self.files[number]].add(line)
         self.typedefs = {e.name: e for e in self.root.children if e.tag == "typedef" and e.name}

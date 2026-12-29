@@ -6,6 +6,7 @@ HEADER, SEGMENT = struct.Struct("<4s2B10x2H4x3QI6H"), struct.Struct("<2I6Q")
 X86_64, LOADED, EXECUTABLE = 0x3e, 1, 1
 # call and jmp with a 32-bit distance, which counts from the end of the instruction
 DIRECT, DIRECT_LENGTH = (0xe8, 0xe9), 5
+LANDING = b"\xf3\x0f\x1e\xfa"       # endbr64
 
 
 class NotX86_64(Exception):
@@ -16,6 +17,7 @@ class Binary:
     """The executable segments of a 64-bit x86 ELF file."""
 
     def __init__(self, path):
+        self.path = path
         with open(path, "rb") as file:
             self.data = file.read()
         if len(self.data) < HEADER.size:
@@ -47,3 +49,13 @@ class Binary:
             return None
         target = return_address + struct.unpack_from("<i", self.data, start + 1)[0]
         return target if self.offset(target) is not None else None
+
+    def jump(self, address):
+        """Where a jump at this address goes, or None if there is none."""
+        start = self.offset(address)
+        length = {b"\xe9": 5, b"\xeb": 2}.get(self.data[start:start + 1]) if start is not None else None
+        return length and address + length + int.from_bytes(self.data[start + 1:start + length], "little", signed=True)
+
+    def after_landing(self, address):
+        start = self.offset(address)
+        return address + len(LANDING) if start is not None and self.data.startswith(LANDING, start) else address
