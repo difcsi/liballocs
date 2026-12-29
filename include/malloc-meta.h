@@ -128,4 +128,28 @@ static inline lifetime_insert_t *lifetime_insert_for_chunk(void *userptr, sizefn
 }
 #define INSERT_TYPE struct insert
 
+/* Threads change the policies at once, so do it atomically: they are the top
+ * nibble of the insert's last byte. Each returns the policies before. */
+#ifdef __cplusplus
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && sizeof (struct insert) == 8, "unexpected insert layout");
+#else
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && sizeof (struct insert) == 8, "unexpected insert layout");
+#endif
+static inline unsigned char *lifetime_policies_byte(struct insert *ins)
+{ return (unsigned char *) ins + sizeof (struct insert) - 1; }
+static inline unsigned lifetime_policies_set(struct insert *ins, unsigned flags)
+{ return __atomic_fetch_or(lifetime_policies_byte(ins), (unsigned char) (flags << 4), __ATOMIC_ACQ_REL) >> 4; }
+static inline unsigned lifetime_policies_clear(struct insert *ins, unsigned flags)
+{ return __atomic_fetch_and(lifetime_policies_byte(ins), (unsigned char) ~(flags << 4), __ATOMIC_ACQ_REL) >> 4; }
+/* Overwrites all but the policies, whatever other threads do to those. */
+static inline void insert_write_keeping_policies(struct insert *ins, struct insert with)
+{
+	void *p = ins;
+	unsigned long long *word = (unsigned long long *) p, w, old, mask = 0xfull << 60;
+	__builtin_memcpy(&w, &with, sizeof w);
+	old = __atomic_load_n(word, __ATOMIC_RELAXED);
+	while (!__atomic_compare_exchange_n(word, &old, (w & ~mask) | (old & mask),
+			1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+}
+
 #endif

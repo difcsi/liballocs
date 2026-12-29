@@ -849,11 +849,11 @@ liballocs_err_t __generic_malloc_set_type(struct allocator *a,
 	unsigned existing_alloc_site_id = INSERT_IS_WITH_TYPE(ins)
 		? ins->with_type.alloc_site_id
 		: __liballocs_allocsite_id((void*)(unsigned long) ins->initial.alloc_site);
-	*ins = (struct insert) { .with_type = {
+	insert_write_keeping_policies(ins, (struct insert) { .with_type = {
 		.uniqtype_shifted = UNIQTYPE_SHIFT_FOR_INSERT(new_type),
 		.always_1 = 1,
 		.alloc_site_id = existing_alloc_site_id
-	} };
+	} });
 	return NULL;
 }
 
@@ -911,7 +911,6 @@ liballocs_err_t extract_and_output_alloc_site_and_type(
 		}
 #ifdef NDEBUG
 		// install it for future lookups
-		// FIXME: make this atomic using a union
 		// Is this in a loose state? NO. We always make it strict.
 		// The client might override us by noticing that we return
 		// it a dynamically-sized alloc with a uniqtype.
@@ -922,12 +921,11 @@ liballocs_err_t extract_and_output_alloc_site_and_type(
 		 * a binary search on the table proper. But that's okay. We get
 		 * everything we need. */
 		allocsite_id_t allocsite_id = __liballocs_allocsite_id(alloc_site);
-		*p_ins = (struct insert) { .with_type = {
+		insert_write_keeping_policies(p_ins, (struct insert) { .with_type = {
 			.uniqtype_shifted = UNIQTYPE_SHIFT_FOR_INSERT(alloc_uniqtype),
 			.alloc_site_id = allocsite_id, /* note: zero is a valid ID; -1 means unknown */
 			.always_1 = 1,
-			/* lifetime policies are implicitly zeroed */
-		} };
+		} });
 #endif
 	}
 	// if we didn't get an alloc uniqtype, we abort
@@ -947,11 +945,11 @@ liballocs_err_t extract_and_output_alloc_site_and_type(
 		if (p_ins)
 		{
 	#ifdef NDEBUG
-			*p_ins = (struct insert) { .with_type = {
+			insert_write_keeping_policies(p_ins, (struct insert) { .with_type = {
 				.uniqtype_shifted = 0,
 				.alloc_site_id = (allocsite_id_t) -1,
 				.always_1 = 1,
-			} };
+			} });
 	#endif
 			assert(INSERT_DESCRIBES_OBJECT(p_ins));
 			assert(!INSERT_IS_NULL(p_ins));

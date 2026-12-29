@@ -96,6 +96,12 @@ class AllocsCC(AllocsCompilerWrapper):
         # So, cilly arguments shouldn't be added...!
         if self.onlyPreprocessing():
             return []
+        # opt-in: lifetime policies' callbacks see the pointers that C code writes
+        trapPtrWritesArgs = []
+        if os.environ.get("ALLOCSCC_TRAP_PTR_WRITES") and len(sourceFiles) > 0 and allSourceFilesAreC:
+            trapPtrWritesArgs = [
+                "--load=%s" % (self.getLibAllocsBaseDir() + "/tools/lang/c/trapptrwrites/trapptrwrites.cmxs"),
+                "--dotrap-ptr-writes"]
         return [
             "--decil",
             #"--native",
@@ -106,6 +112,7 @@ class AllocsCC(AllocsCompilerWrapper):
             "--load=%s" % (self.getLibAllocsBaseDir() + "/tools/lang/c/monalloca/monalloca.cmxs")] + \
             (["--domonalloca"]
                 if len(sourceFiles) > 0 and allSourceFilesAreC else []) + \
+            trapPtrWritesArgs + \
             ["-Wno-unused-variable", "-Wno-unused-label"] + \
             (["--save-temps"] if "CIL_SAVE_TEMPS" in os.environ else [])
         # We need the above -Wno-unused-... because CIL creates
