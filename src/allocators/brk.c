@@ -246,6 +246,8 @@ void __brk_allocator_notify_brk(void *new_curbrk, const void *caller)
 _Bool __brk_allocator_notify_unindexed_address(const void *mem)
 {
 	if (!__brk_bigalloc) return 0; // can't do anything
+	/* If we trap brk calls, we know better than sbrk(0): libc notes a new brk only after our handler. */
+	if (__liballocs_systrap_is_initialized) return 0;
 	void *old_sbrk = current_sbrk(); // what we *think* sbrk is
 	void *new_sbrk = sbrk(0);
 	update_brk(new_sbrk); // ... update it to what it actually is
