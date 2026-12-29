@@ -306,6 +306,8 @@ void __liballocs_systrap_init(void)
 	}
 	if (!interpreter_fname) abort();
 
+	// a clone child shouldn't return through our handler
+	__systrap_clone_child_direct_sigreturn = 1;
 	// we're about to start rewriting syscall instructions, so be ready
 	install_sigill_handler();
 	
