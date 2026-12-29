@@ -43,7 +43,7 @@ fixup_debuglink () {
 }
 
 contains_debug_symbols () {
-    objdump -h "$1" | grep '\.debug_info' 1>/dev/null 2>/dev/null
+    objdump -h "$1" | grep '\.z\?debug_info' 1>/dev/null 2>/dev/null
 }
 
 read_debuglink () {
@@ -91,27 +91,18 @@ read_build_id () {
     return 1
 }
 
+# the file that sticky_root_die::create() takes
 find_debug_file_for () {
     file="$1"
-    # handle the case where there's no DWARF in the file, but is a debug link
-    if ! readelf -wi "$file" | grep -m1 . >/dev/null; then
-        if resolved_build_id="$( resolve_build_id "$file" "$( read_build_id "$file" )" )"; then
-            echo "Resolved build_id to: $resolved_build_id" 1>&2
-            echo "$resolved_build_id"
-            return 0
-        fi
-        debuglink_val="$( read_debuglink "$file" )"
-        if [ -n "$debuglink_val" ]; then
-            echo "Read debuglink val: $debuglink_val" 1>&2
-            resolved_debuglink="$( resolve_debuglink "$file" "$debuglink_val" )"
-            echo "Resolved debuglink to: $resolved_debuglink" 1>&2
-            echo "$resolved_debuglink"
-        else
-            echo "No debug file found by debuglink or build ID" 1>&2
-            echo "$file"
-        fi
-    else
+    if contains_debug_symbols "$file"; then
         echo "$file"
+    elif resolve_build_id "$file" "$( read_build_id "$file" )"; then
+        true
+    elif resolve_debuglink "$file" "$( read_debuglink "$file" )"; then
+        true
+    else
+        echo "No debug file found by build ID or debuglink" 1>&2
+        return 1
     fi
 }
 
@@ -127,11 +118,11 @@ readelf_debug () {
     echo "Slurped args: ${args[@]}" 1>&2
     echo "Guessed file arg: $file" 1>&2
     unset args[$( expr $ctr - 1 )]
-    readelf ${args[@]} "$( find_debug_file_for "$file" )"
+    resolved_file="$( find_debug_file_for "$file" )" && readelf ${args[@]} "$resolved_file"
 }
 
 get_cu_info () {
-    readelf_debug -wi "$1" | grep -A7 'DW_TAG_compile_unit' | tr '\n' '\f' | sed 's/\f--\f/\n/g'
+    readelf_debug -wiN "$1" | grep -A7 'DW_TAG_compile_unit' | tr '\n' '\f' | sed 's/\f--\f/\n/g'
 }
 
 read_cu_info () {
@@ -167,17 +158,20 @@ read_cu_info () {
     if [ $ret -eq 0 ]; then true; else false; fi
 }
 
+# the same places as in sticky_root_die::open_debuglink()
 resolve_debuglink () {
     obj="$1"
     debuglink_value="$2"
     
     canon_obj_path="$( readlink -f "$obj" )"
+    canon_obj_dir="$( dirname "$canon_obj_path" )"
 
-    for candidate in "$( dirname "$canon_obj_path" )/.debug/$debuglink_value" \
-       /usr/lib/debug"$( dirname ${canon_obj_path} )"/$debuglink_value \
-       /usr/lib/debug/.build-id/*/$debuglink_value; do
-        if contains_debug_symbols "$candidate"; then
-            echo "detected debug info within debuglink $debuglink_value resolved at $candidate" 1>&2
+    for candidate in /usr/lib/debug"$canon_obj_path" \
+       "$canon_obj_dir/$debuglink_value" \
+       "$canon_obj_dir/.debug/$debuglink_value" \
+       /usr/lib/debug"$canon_obj_dir/$debuglink_value"; do
+        if [ -f "$candidate" ] && [ -r "$candidate" ] && ! [ "$candidate" -ef "$obj" ]; then
+            echo "resolved debuglink $debuglink_value at $candidate" 1>&2
             echo "$candidate"
             return 0
         fi
@@ -194,8 +188,8 @@ resolve_build_id () {
     while IFS= read -r root; do
         test -n "$root" || continue
         candidate="$root/.build-id/$( echo "$build_id_value" | head -c2 )/$( echo "$build_id_value" | tail -c+3 ).debug"
-        if contains_debug_symbols "$candidate"; then
-            echo "detected debug info for build ID $build_id_value at $candidate" 1>&2
+        if [ -r "$candidate" ]; then
+            echo "resolved build ID $build_id_value at $candidate" 1>&2
             echo "$candidate"
             return 0
         fi
