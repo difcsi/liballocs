@@ -464,6 +464,7 @@ struct allocator ALLOC_ALLOCATOR_NAME(allocator_namefrag) = { \
 	.is_cacheable = 1, \
 	.ensure_big = ensure_big, \
 	.set_type = set_type, \
+	.get_size = (unsigned long (*)(void *)) sizefn, \
 	.free = (void (*)(struct allocated_chunk *)) free, \
 	.arena_reshaped = index_namefrag ## _arena_reshaped, \
 };

@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <stdio.h>
 #include "liballocs_private.h"
 
 #ifndef LIFETIME_POLICIES
@@ -18,7 +19,7 @@ static struct lifetime_policy __lifetime_policies[LIFETIME_POLICIES];
 int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delref)
 {
 	int id = __last_free_lifetime_policy_id++;
-	if (id > LIFETIME_POLICIES) return -1;
+	if (id >= LIFETIME_POLICIES) return -1;
 
 	__lifetime_policies[id] = (struct lifetime_policy)
 	{
@@ -36,7 +37,7 @@ static inline lifetime_insert_t *get_lifetime_insert_info(const void *obj,
 		return NULL;
 
 	struct big_allocation *maybe_the_allocation;
-	struct allocator *a = __liballocs_leaf_allocator_for(obj, NULL, &maybe_the_allocation);
+	struct allocator *a = __liballocs_leaf_allocator_for(obj, &maybe_the_allocation);
 	if (!a || !ALLOCATOR_HANDLE_LIFETIME_INSERT(a)) return NULL;
 
 	void *allocstart;
@@ -46,7 +47,7 @@ static inline lifetime_insert_t *get_lifetime_insert_info(const void *obj,
 	if (out_allocstart) *out_allocstart = allocstart;
 	if (out_free_fn) *out_free_fn = a->free;
 
-	return lifetime_insert_for_chunk(allocstart);
+	return lifetime_insert_for_chunk(allocstart, a->get_size);
 }
 
 void __liballocs_attach_lifetime_policy(int policy_id, const void *obj)
@@ -54,7 +55,7 @@ void __liballocs_attach_lifetime_policy(int policy_id, const void *obj)
 	assert(policy_id >= 0);
 
 	lifetime_insert_t *lti = get_lifetime_insert_info(obj, NULL, NULL);
-	if (lti) *lti |= LIFETIME_POLICY_FLAG(policy_id);
+	if (lti) lti->common.lifetime_policies |= LIFETIME_POLICY_FLAG(policy_id);
 }
 
 void __liballocs_detach_lifetime_policy(int policy_id, const void *obj)
@@ -66,8 +67,8 @@ void __liballocs_detach_lifetime_policy(int policy_id, const void *obj)
 	lifetime_insert_t *lti = get_lifetime_insert_info(obj, &allocstart, &free_fn);
 	if (lti)
 	{
-		*lti &= ~LIFETIME_POLICY_FLAG(policy_id);
-		if (!*lti) free_fn((struct allocated_chunk *) allocstart);
+		lti->common.lifetime_policies &= ~LIFETIME_POLICY_FLAG(policy_id);
+		if (!lti->common.lifetime_policies) free_fn((struct allocated_chunk *) allocstart);
 	}
 }
 
@@ -78,10 +79,10 @@ void __notify_ptr_write(const void **dest, const void *val)
 	const void *old_val = *dest;
 	const void *old_allocstart;
 	lifetime_insert_t *old_lti = get_lifetime_insert_info(old_val, &old_allocstart, NULL);
-	if (old_lti && HAS_LIFETIME_POLICIES_ATTACHED(*old_lti))
+	if (old_lti && HAS_LIFETIME_POLICIES_ATTACHED(old_lti->common.lifetime_policies))
 	{
 		// Must be saved on stack to prevent use after free of old_lti
-		lifetime_insert_t policies_attached = *old_lti;
+		unsigned policies_attached = old_lti->common.lifetime_policies;
 		for (unsigned i = 1; i < LIFETIME_POLICIES; ++i)
 		{
 			if (policies_attached & LIFETIME_POLICY_FLAG(i))
@@ -94,11 +95,11 @@ void __notify_ptr_write(const void **dest, const void *val)
 
 	const void *new_allocstart;
 	lifetime_insert_t *new_lti = get_lifetime_insert_info(val, &new_allocstart, NULL);
-	if (new_lti && HAS_LIFETIME_POLICIES_ATTACHED(*new_lti))
+	if (new_lti && HAS_LIFETIME_POLICIES_ATTACHED(new_lti->common.lifetime_policies))
 	{
 		for (unsigned i = 1; i < LIFETIME_POLICIES; ++i)
 		{
-			if (*new_lti & LIFETIME_POLICY_FLAG(i))
+			if (new_lti->common.lifetime_policies & LIFETIME_POLICY_FLAG(i))
 			{
 				__lifetime_policies[i].addref(new_allocstart, dest);
 			}
@@ -180,7 +181,7 @@ static unsigned long notify_copy_for_type(void *dest, const void *src, unsigned 
 static struct uniqtype *try_get_alloc_type(void *obj)
 {
 	struct big_allocation *maybe_the_allocation;
-	struct allocator *a = __liballocs_leaf_allocator_for(obj, NULL, &maybe_the_allocation);
+	struct allocator *a = __liballocs_leaf_allocator_for(obj, &maybe_the_allocation);
 	if (!a) return NULL;
 
 	// HACK: We want to avoid generating unrecognized heap alloc site errors

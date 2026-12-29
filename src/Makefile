@@ -188,6 +188,9 @@ else
 CORE_OBJS += fake-libunwind.o
 CFLAGS += -fno-omit-frame-pointer
 endif
+ifneq ($(LIFETIME_POLICIES),)
+CORE_OBJS += lifetime_policies.o
+endif
 NOPRELOAD_OBJS := #uniqtypes.o # never link this into a preload lib! nor include in _preload.a!
  # recall that liballocs.a is only for static-linked client binaries (exe or solib).
  # What should liballocs.a include? E.g. does a client static-linked exe need this
@@ -394,12 +397,6 @@ else
 FAKE_LIBUNWIND_OBJ := fake-libunwind.o
 CFLAGS += -fno-omit-frame-pointer
 LIBUNWIND_LDLIBS :=
-endif
-
-ifeq ($(LIFETIME_POLICIES),)
-LIFETIME_EXT_OBJ :=
-else
-LIFETIME_EXT_OBJ := lifetime_policies.o
 endif
 
 ifneq ($(TRACE_HEAP_INDEX),)
