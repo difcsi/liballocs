@@ -71,7 +71,8 @@ extern const char *meta_base;
 extern unsigned meta_base_len;
 const char *ensure_meta_base(void) __attribute__((visibility("hidden")));
 
-char *realpath_quick(const char *arg);
+/* Not librunt's, whose buffer all threads share. This one lives until the end of the enclosing block. */
+#define realpath_quick(arg) realpath((arg), (char[4096]){0})
 /* No thread-local buffer for this: our TLS has to fit in static TLS, and
  * under LD_AUDIT there is very little of that. The buffer lives until the
  * end of the enclosing block, e.g. long enough for a printf. */
@@ -83,7 +84,7 @@ const char *format_symbolic_address_into(const void *addr, char *buf, size_t buf
 #include "pageindex.h"
 
 /* FIXME: 'mappings' should probably be a flexible array member. */
-#define MAPPING_SEQUENCE_MAX_LEN 8
+#define MAPPING_SEQUENCE_MAX_LEN 32
 struct mapping_sequence
 {
 	void *begin;
@@ -114,9 +115,9 @@ extern uintptr_t executable_data_segment_start_addr;
 extern struct big_allocation *brk_mapping_bigalloc;
 
 struct dl_phdr_info; /* for include contexts that lack this */
-long mmap_replacement(struct generic_syscall *s, post_handler *post);
-long munmap_replacement(struct generic_syscall *s, post_handler *post);
-long mremap_replacement(struct generic_syscall *s, post_handler *post);
+long mmap_replacement(struct generic_syscall *s);
+long munmap_replacement(struct generic_syscall *s);
+long mremap_replacement(struct generic_syscall *s);
 void __liballocs_systrap_init(void);
 void __systrap_brk_hack(void);
 
@@ -192,7 +193,7 @@ struct frame_uniqtype_and_offset
 };
 
 #define META_OBJ_SUFFIX "-meta.so"
-#define MAX_EARLY_LIBS 128
+#define MAX_EARLY_LIBS 512 /* as in librunt, which owns the array */
 extern struct link_map *early_lib_handles[MAX_EARLY_LIBS];
 
 /* avoid dependency on libc headers (in this header only) */
