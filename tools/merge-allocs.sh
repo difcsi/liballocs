@@ -76,6 +76,63 @@ source_meta () {
     esac
 }
 
+# a site whose own line has no typed source entry follows the inlined calls outwards to the first typed one,
+# as long as each is an allocation itself. If sites reach the same call by different paths, none of them moves.
+obj_meta () {
+    case "$all_obj_meta_file" in
+        (*.objallocs)
+            awk -F'\t' -vOFS='\t' '
+                FILENAME == ARGV[1] {
+                    call = $1 FS $2 FS $4
+                    listed[$1 FS $2] = listed[call] = 1
+                    if ($5 != "" && $5 != "__uniqtype____uninterpreted_byte") typed[$1 FS $2] = typed[call] = 1
+                    next
+                }
+                {
+                    sites[++nsites] = $0
+                    path = $4 FS $5
+                    if (path in typed) next
+                    path_listed = path in listed
+                    n = split($9, chain, ";")
+                    for (i = 1; i <= n; i++) {
+                        callee = file = line = chain[i]
+                        sub(/@.*/, "", callee)
+                        sub(/^[^@]*@/, "", file)
+                        sub(/:[^:]*$/, "", file)
+                        sub(/.*:/, "", line)
+                        call = file FS sprintf("%06d", line) FS callee
+                        if (!(call in listed)) break
+                        if (!(call in typed)) {
+                            path = path FS chain[i]
+                            path_listed = 1
+                            continue
+                        }
+                        target[nsites] = call
+                        if (path_listed) {
+                            if (call in from && from[call] != path) shared[call] = 1
+                            from[call] = path
+                        }
+                        break
+                    }
+                }
+                END {
+                    for (i = 1; i <= nsites; i++) {
+                        $0 = sites[i]
+                        if (i in target && !(target[i] in shared)) {
+                            split(target[i], call_fields)
+                            $4 = call_fields[1]; $5 = call_fields[2]; $6 = sprintf("%06d", $5 + 1)
+                        }
+                        print
+                    }
+                }
+            ' "$all_source_meta_file" "$all_obj_meta_file" | LANG=C sort -s -t$'\t' -k4,5
+            ;;
+        (*)
+            cat "$all_obj_meta_file"
+            ;;
+    esac
+}
+
 # second pass -- we read input grouped by source file then line number
 keep_old_source_line=0
 have_matched_this_source_line=0
@@ -166,4 +223,4 @@ while read -r obj func addr sourcefile sourceline sourceline_end typ rest; do
     # output the line anyway, but without any srcmeta fields
     echo "$obj"$'\t'"$func"$'\t'"$addr"$'\t'"$sourcefile"$'\t'"$sourceline"$'\t'"$sourceline_end"$'\t'
 
-done <"$all_obj_meta_file" 3< <(source_meta)
+done < <(obj_meta) 3< <(source_meta)
