@@ -29,7 +29,6 @@ using std::endl;
 #endif
 extern "C" {
 unsigned long page_size = MAX_PAGE_SIZE; // HACK: donald needs this
-void *(*orig_dlopen)(char*, int); // HACK: librunt needs this
 char **environ; // HACK: we need this why?
 void *__private_malloc(size_t sz) { return malloc(sz); } // more HACKS...
 char *__private_strdup(const char *s) { return strdup(s); }
