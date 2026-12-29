@@ -95,7 +95,7 @@ int load_and_init_all_metadata_for_one_object(struct dl_phdr_info *info, size_t 
 
 	// get the -meta.so object's name
 	int fd = find_and_open_meta_libfile(args->in_meta);
-	if (fd == -1) return 0;
+	if (fd == -1) { note_missing_meta(args->in_meta); return 0; }
 	char *symlink_path = NULL;
 	int ret = asprintf(&symlink_path, "/proc/self/fd/%d", fd);
 	if (ret < 0) { close(fd); return 0; }
