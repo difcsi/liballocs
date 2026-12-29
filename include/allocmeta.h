@@ -497,7 +497,9 @@ struct allocs_file_metadata
 	void *meta_obj_handle; /* loaded by us */
 	ElfW(Sym) *extrasym;
 	unsigned char *extrastr;
-	struct allocsites_vectors_by_base_id_entry *allocsites_info;
+	struct allocsite_entry *allocsites;
+	unsigned nallocsites;
+	struct allocsites_vectors_by_base_id_entry *allocsites_info; /* null if the sites have no IDs */
 	struct frame_allocsite_entry *frames_info;
 	unsigned nframes;
 	/* We extend the librunt structure. Since it is variable-size
