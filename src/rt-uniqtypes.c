@@ -19,6 +19,7 @@
 #define HIDDEN __attribute__((visibility("hidden")))
 
 void *__liballocs_rt_uniqtypes_obj HIDDEN;
+void *__liballocs_rt_uniqtypes_base HIDDEN;
 ElfW(Sym) *__liballocs_rt_uniqtypes_dynsym HIDDEN;
 ElfW(Word) *__liballocs_rt_uniqtypes_gnu_hash HIDDEN;
 unsigned char *__liballocs_rt_uniqtypes_dynstr HIDDEN;
@@ -67,6 +68,8 @@ void init_rt_uniqtypes_obj(void)
 		raw_write(2, msg, sizeof msg);
 		abort();
 	}
+
+	__liballocs_rt_uniqtypes_base = (void*) ((struct link_map *) __liballocs_rt_uniqtypes_obj)->l_addr;
 
 	/* Now we can grab our uniqtype pointers, or create them. */
 	/* Because the Unix linker is broken (see notes below on uniquing),

@@ -18,7 +18,9 @@ typedef bool _Bool;
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <errno.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 #include <link.h>
 #include "systrap.h"
 #include "librunt.h"
@@ -70,6 +72,35 @@ extern char execfile_name[4096];
 extern const char *meta_base;
 extern unsigned meta_base_len;
 const char *ensure_meta_base(void) __attribute__((visibility("hidden")));
+/* Starts a command that is not the program's child. fd, unless -1, is its descriptor 3. It gets /dev/null for
+ * 0 and 1. Returns 0 or an errno. */
+int run_unnoticed(const char *path, char **argv, char **envp, int fd)
+	__attribute__((visibility("hidden")));
+/* NULL if run_unnoticed can work here, else the reason. */
+const char *why_not_unnoticed(void) __attribute__((visibility("hidden")));
+
+#ifndef SYS_close_range
+#define SYS_close_range 436
+#endif
+/* Not libc's: that may be trapped, and sets errno. */
+static inline __attribute__((always_inline)) long own_syscall(long num, long arg0, long arg1, long arg2, long arg3)
+{
+	long ret = -ENOSYS;
+#ifdef __x86_64__
+	register long r10 __asm__("r10") = arg3;
+	__asm__ volatile ("syscall" : "=a"(ret)
+		: "0"(num), "D"(arg0), "S"(arg1), "d"(arg2), "r"(r10) : "rcx", "r11", "memory");
+#endif
+	return ret;
+}
+
+/* A fork's child must not get a copy of liballocs that the allocation filesystem's thread was in the middle of. */
+void __liballocs_fs_before_fork(void) __attribute__((visibility("hidden")));
+void __liballocs_fs_after_fork(_Bool in_child) __attribute__((visibility("hidden")));
+void __liballocs_fs_notify_new_thread(void) __attribute__((visibility("hidden")));
+/* Around libc's fork. Gives what to pass to the other, in the parent only. */
+int __liballocs_fs_hide_thread(void) __attribute__((visibility("hidden")));
+void __liballocs_fs_unhide_thread(int old) __attribute__((visibility("hidden")));
 
 /* Not librunt's, whose buffer all threads share. This one lives until the end of the enclosing block. */
 #define realpath_quick(arg) realpath((arg), (char[4096]){0})
@@ -125,6 +156,9 @@ int load_types_for_one_object(struct dl_phdr_info *, size_t, void *data);
 int load_and_init_allocsites_for_one_object(struct dl_phdr_info *, size_t, void *data);
 int link_stackaddr_and_static_allocs_for_one_object(struct dl_phdr_info *, size_t, void *data);
 void load_meta_objects_for_early_libs(void);
+struct file_metadata *__static_file_allocator_metadata_by_addr(const void *addr);
+/* The bare name of the symbol that starts at addr, cut if it is too long, or NULL. */
+const char *static_symbol_name(const void *addr, char *buf, size_t len) __attribute__((visibility("hidden")));
 extern void *(*orig_dlopen)(const char *, int);
 extern void *(*orig_memmove)(void *, const void *, unsigned long);
 /* We contain our own private malloc, and we wrap it using the linker 
@@ -264,6 +298,7 @@ static struct uniqtype *get_type(void *obj) \
 #define CALL_INSTR_LENGTH 5 /* FIXME: sysdep */
 
 extern void *__liballocs_rt_uniqtypes_obj;
+extern void *__liballocs_rt_uniqtypes_base; /* stays the same when libdlbind reloads it */
 extern ElfW(Sym) *__liballocs_rt_uniqtypes_dynsym;
 extern ElfW(Word) *__liballocs_rt_uniqtypes_gnu_hash;
 extern unsigned char *__liballocs_rt_uniqtypes_dynstr;

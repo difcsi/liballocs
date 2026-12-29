@@ -46,6 +46,9 @@ void __liballocs_unwrap_sigaction(int sig, long ret, void **p_oldhandler, unsign
 	const struct program_sigaction *prev) __attribute__((weak));
 _Bool __static_file_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
 _Bool __static_segment_allocator_notify_brk(void *new_curbrk) __attribute__((weak));
+void __liballocs_fs_before_fork(void) __attribute__((weak,visibility("hidden")));
+void __liballocs_fs_after_fork(_Bool in_child) __attribute__((weak,visibility("hidden")));
+void __liballocs_fs_notify_new_thread(void) __attribute__((weak,visibility("hidden")));
 extern _Bool __liballocs_is_initialized __attribute__((weak));
 int __liballocs_global_init(void);
 /* avoid standard headers */
@@ -242,18 +245,47 @@ long rt_sigaction_replacement(struct generic_syscall *s)
 #ifndef SYS_clone3
 #define SYS_clone3 435 /* x86-64 */
 #endif
+/* Does this call make a thread, i.e. share memory but neither our stack nor our TLS, and return at once? */
+static _Bool makes_thread(struct generic_syscall *gsp)
+{
+	unsigned long long flags;
+	if (gsp->syscall_number == SYS_clone)
+	{
+		if (!gsp->args[1]) return 0;
+		flags = gsp->args[0];
+	}
+	else if (gsp->syscall_number == SYS_clone3)
+	{
+		const unsigned long long *clone_args = (const unsigned long long *) gsp->args[0];
+		if (!clone_args || (size_t) gsp->args[1] < 8 * sizeof *clone_args) return 0;
+		if (!clone_args[5] || !clone_args[6]) return 0; /* stack, size */
+		flags = clone_args[0];
+	}
+	else return 0;
+	return (flags & /*CLONE_VM*/ 0x100) && !(flags & /*CLONE_VFORK*/ 0x4000) && (flags & /*CLONE_SETTLS*/ 0x80000);
+}
+
+/* Does this call give the child a copy of our memory? The answer is the same before and after:
+ * libsystrap runs a vfork, and a clone with CLONE_VM but no new stack, as a clone without CLONE_VM. */
+static _Bool copies_memory(struct generic_syscall *gsp)
+{
+	switch (gsp->syscall_number)
+	{
+		case SYS_fork: case SYS_vfork: return 1;
+		case SYS_clone: return !(gsp->args[0] & /*CLONE_VM*/ 0x100) || !gsp->args[1];
+		case SYS_clone3: return gsp->args[0] && gsp->args[1] >= sizeof (unsigned long long)
+			&& !(*(unsigned long long *) gsp->args[0] & /*CLONE_VM*/ 0x100);
+		default: return 0;
+	}
+}
+
 /* A fork we trapped returns 0 in the child here, before any of the child's code
- * runs: the child owns its copy of the SIGBUS record. A vfork reaches the kernel
- * as a clone without CLONE_VM (libsystrap runs it so); a real vfork shares our
- * memory, so is never matched. */
+ * runs: the child owns its copy of the SIGBUS record. */
 static void post_handling(struct generic_syscall *gsp, long int ret)
 {
-	if (ret == 0 && &__liballocs_sigbus_fork_child
-			&& (gsp->syscall_number == SYS_fork
-				|| (gsp->syscall_number == SYS_clone
-					&& !(gsp->args[0] & /*CLONE_VM*/ 0x100))
-				|| (gsp->syscall_number == SYS_clone3
-					&& !(*(unsigned long long *) gsp->args[0] & /*CLONE_VM*/ 0x100))))
+	_Bool forked = copies_memory(gsp);
+	if (forked && &__liballocs_fs_after_fork) __liballocs_fs_after_fork(ret == 0);
+	if (ret == 0 && &__liballocs_sigbus_fork_child && forked)
 	{
 		__liballocs_sigbus_fork_child();
 	}
@@ -305,6 +337,8 @@ static void pre_handling(struct generic_syscall *gsp)
 	if (gsp->syscall_number == SYS_rt_sigaction
 			&& (int) gsp->args[0] == /*SIGILL*/ 4
 			&& gsp->args[1] != 0) gsp->args[1] = 0;
+	if (&__liballocs_fs_notify_new_thread && makes_thread(gsp)) __liballocs_fs_notify_new_thread();
+	else if (&__liballocs_fs_before_fork && copies_memory(gsp)) __liballocs_fs_before_fork();
 }
 
 static int maybe_trap_map_cb(struct maps_entry *ent, char *linebuf, void *interpreter_fname_as_void)
