@@ -34,7 +34,7 @@ jobs:
         run: |
           . contrib/env.sh
           ./autogen.sh
-          ./configure
+          ./configure $(grep -q has_lifetime_insert include/allocmeta.h && echo --enable-lifetime-policies)
           make -j $(nproc)
       
       # jobs run unprivileged, so /usr/lib/meta isn't writable
