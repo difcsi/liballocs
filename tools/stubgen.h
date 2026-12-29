@@ -345,6 +345,7 @@ void __unindex_small_alloc(void *ptr, int level);
 #define ALLOC_ALLOCATOR_NAME(frag) frag ## _allocator
 #define ALLOC_EVENT_INDEXING_DEFS4(allocator_namefrag, index_namefrag, sizefn, initial_lifetime_policies /* 0 => no lifetime policies */ ) \
 ALLOC_EVENT_ATTRIBUTES void ALLOC_EVENT(post_init)(void) {} \
+__attribute__((visibility("hidden"))) __thread size_t ALLOC_EVENT(realloc_requested_size); \
 ALLOC_EVENT_ATTRIBUTES \
 void  \
 ALLOC_EVENT(post_successful_alloc)(void *allocptr, size_t modified_size, size_t modified_alignment, \
@@ -410,6 +411,7 @@ void ALLOC_EVENT(pre_nonnull_nonzero_realloc)(void *userptr, size_t size, const 
 	/* BUT some bigallocs are just big; they needn't have children.  */ \
 	/* For those, does it matter if we delete and then re-create the bigalloc record? */ \
 	/* I don't see why it should. */ \
+	ALLOC_EVENT(realloc_requested_size) = size; \
 	index_namefrag ## _index_delete(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), \
 		arena_info_for_userptr(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), userptr), \
 		userptr/*, malloc_usable_size(ptr)*/, sizefn); \
@@ -420,10 +422,6 @@ void ALLOC_EVENT(post_nonnull_nonzero_realloc)(void *userptr, \
 	size_t old_usable_size, \
 	const void *caller, void *new_allocptr) \
 { \
-	/* FIXME: This requested size could be wrong. */ \
-	/* The caller should give us the real requested size instead. */ \
-	size_t requested_size = __current_allocsz ? __current_allocsz : \
-		modified_size - sizeof(INSERT_TYPE); \
 	/* If the chunk moved, its old memory may be gone (munmap'd, or above a */ \
 	/* shrunk brk) and its arena with it; we only need that if it stayed put. */ \
 	index_namefrag ## _index_reinsert_after_resize(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), \
@@ -432,7 +430,7 @@ void ALLOC_EVENT(post_nonnull_nonzero_realloc)(void *userptr, \
 		userptr, \
 		modified_size, \
 		old_usable_size, \
-		requested_size, \
+		ALLOC_EVENT(realloc_requested_size), \
 		caller, \
 		new_allocptr, \
 		sizefn\

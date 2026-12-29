@@ -116,15 +116,12 @@ liballocs_err_t extract_and_output_alloc_site_and_type(
  *
  *    ... where insert_size is >= sizeof (struct insert) and depends on some
  * compile-time options (whether Guillaume's lifetime policies stuff is enabled).
- * Some clients, including Guillaume's code, really want to be able to recover
- * the *requested* size. (FIXME: does Guillaume's really need this, or is the
- * caller-usable size good enogh?)
+ * Some clients, including bounds checkers, really want to be able to recover
+ * the *requested* size. If PRECISE_REQUESTED_ALLOCSIZE is defined, size queries
+ * return that, else the caller-usable size.
  *
- * In fact our own code for creating precise array types in liballocs core, does
- * this. However, probably that code is at fault. A client of malloc is perfectly
- * entitled to opportunistically use extra space that it learns about from
- * malloc_usable_size. So the allocation size returned by liballocs should reflect
- * that. So we should round down the size at the point of sizing the array.
+ * Neither need be a multiple of the element size, so we round it down at the
+ * point of sizing the array.
  *
  * About 'usersize', 'allocsize', 'allocptr' and 'userptr':
  * as you would expect, these refer to respectively the client code's believed
@@ -147,6 +144,10 @@ struct arena_bitmap_info
 {
 	unsigned long nwords;
 	bitmap_word_t *bitmap;
+#ifdef PRECISE_REQUESTED_ALLOCSIZE
+	unsigned char *padding;
+	unsigned long padding_nwords;
+#endif
 	void *bitmap_base_addr;
 	pthread_mutex_t mutex;
 	unsigned long bitmap_insert_count;
@@ -291,6 +292,10 @@ static inline struct arena_bitmap_info *ensure_arena_has_info(struct big_allocat
 		arena->suballocator_private_free = __liballocs_free_arena_bitmap_and_info;
 		info->nwords = 0;
 		info->bitmap = NULL;
+#ifdef PRECISE_REQUESTED_ALLOCSIZE
+		info->padding = NULL;
+		info->padding_nwords = 0;
+#endif
 		/* Mutex is recursive only because assertion failures sometimes want to do
 		 * asprintf, so try to re-acquire our mutex. */
 		info->mutex = (pthread_mutex_t) PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
@@ -339,6 +344,17 @@ static inline void ensure_has_bitmap_to(struct allocator *a,
 			total_words * sizeof (bitmap_word_t));
 		if (!info->bitmap) abort();
 		bzero(info->bitmap + info->nwords, (total_words - info->nwords) * sizeof (bitmap_word_t));
+#ifdef PRECISE_REQUESTED_ALLOCSIZE
+		/* alloca's bitmap grows at its beginning */
+		if (a != &__alloca_allocator && info->padding_nwords < total_words)
+		{
+			info->padding_nwords = (2 * info->padding_nwords > total_words)
+				? 2 * info->padding_nwords : total_words;
+			info->padding = __liballocs_private_realloc(info->padding,
+				info->padding_nwords * BITMAP_WORD_NBITS);
+			if (!info->padding) abort();
+		}
+#endif
 		info->nwords = total_words;
 	}
 }
@@ -367,6 +383,10 @@ static inline void __generic_malloc_arena_reshaped(struct big_allocation *arena,
 		for (unsigned long i = 0; i < ndropped; ++i) assert(!info->bitmap[i]);
 		memmove(info->bitmap, info->bitmap + ndropped,
 			(info->nwords - ndropped) * sizeof (bitmap_word_t));
+#ifdef PRECISE_REQUESTED_ALLOCSIZE
+		if (info->padding) memmove(info->padding, info->padding + ndropped * BITMAP_WORD_NBITS,
+			(info->nwords - ndropped) * BITMAP_WORD_NBITS);
+#endif
 		info->nwords -= ndropped;
 		info->bitmap_base_addr = base;
 	}
@@ -381,12 +401,26 @@ static inline void __generic_malloc_arena_reshaped(struct big_allocation *arena,
 			- (uintptr_t) info->bitmap_base_addr) / span;
 		new_info->nwords = (first_word < info->nwords) ? info->nwords - first_word : 0;
 		new_info->bitmap = NULL;
+#ifdef PRECISE_REQUESTED_ALLOCSIZE
+		new_info->padding = NULL;
+		new_info->padding_nwords = 0;
+#endif
 		if (new_info->nwords)
 		{
 			new_info->bitmap = __liballocs_private_malloc(new_info->nwords * sizeof (bitmap_word_t));
 			if (!new_info->bitmap) abort();
 			memcpy(new_info->bitmap, info->bitmap + first_word,
 				new_info->nwords * sizeof (bitmap_word_t));
+#ifdef PRECISE_REQUESTED_ALLOCSIZE
+			if (info->padding)
+			{
+				new_info->padding = __liballocs_private_malloc(new_info->nwords * BITMAP_WORD_NBITS);
+				if (!new_info->padding) abort();
+				memcpy(new_info->padding, info->padding + first_word * BITMAP_WORD_NBITS,
+					new_info->nwords * BITMAP_WORD_NBITS);
+				new_info->padding_nwords = new_info->nwords;
+			}
+#endif
 		}
 		new_info->mutex = (pthread_mutex_t) PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 		new_info->bitmap_insert_count = 0;
@@ -465,17 +499,6 @@ static inline struct insert *__generic_malloc_index_insert(
 	/* Populate our extra in-chunk fields */
 	p_insert->initial.unused = 0U;
 	p_insert->initial.alloc_site = (uintptr_t) caller;
-#if 0 // def PRECISE_REQUESTED_ALLOCSIZE
-	/* FIXME: this isn't really the insert size. It's the insert plus padding.
-	 * I'm not sure why/whether we need this. */
-	ext_insert->insert_size = alloc_usable_size - caller_requested_size;
-#define insert_size ext_insert->insert_size
-#else
-/* In this case, alignment might mean that we padded the actual request
- * to *more* than requested_size + insert_size.
- * In general caller_requested_size <= alloc_usable_size - insert_size */
-#define insert_size (sizeof (struct insert))
-#endif
 #if 0 // def LIFETIME_POLICIES
 	// alloca does not have a lifetime_insert
 	if (arena->suballocator != &__alloca_allocator)
@@ -490,7 +513,7 @@ static inline struct insert *__generic_malloc_index_insert(
 	if (__builtin_expect(SHOULD_PROMOTE_TO_BIGALLOC(allocptr, alloc_usable_size), 0))
 	{
 		void *bigalloc_begin = allocptr;
-		assert(caller_requested_size <= alloc_usable_size - insert_size);
+		assert(caller_requested_size <= caller_usable_size);
 		// bigalloc size was the caller-usable size -- WHY? requested size seems better,
 		// because then e.g. if caller is creating an arena, it knows how big it is
 		struct big_allocation *this_chunk_b = __generic_malloc_fresh_big(a,
@@ -507,13 +530,19 @@ static inline struct insert *__generic_malloc_index_insert(
 	}
 #endif
 
-#undef insert_size
 #ifdef TRACE_GENERIC_MALLOC_INDEX
 	fprintf(stderr, "***[%09ld] Inserting user chunk at %p into bitmap at %p, caller %p\n",
 		info->bitmap_insert_count, allocptr, bitmap, caller);
 #endif
 #if !defined(NDEBUG) || defined(TRACE_GENERIC_MALLOC_INDEX)
 	++info->bitmap_insert_count;
+#endif
+#ifdef PRECISE_REQUESTED_ALLOCSIZE
+	if (info->padding)
+	{
+		size_t padding = caller_usable_size - caller_requested_size;
+		info->padding[(allocptr - info->bitmap_base_addr) / MALLOC_ALIGN] = (padding < 256) ? padding : 0;
+	}
 #endif
 	/* Add it to the bitmap. */
 	bitmap_set_l(bitmap, (allocptr - info->bitmap_base_addr) / MALLOC_ALIGN);
@@ -709,6 +738,12 @@ struct insert *lookup_object_info_via_bitmap(struct arena_bitmap_info *info,
 	{
 		assert(object_start);
 		if (out_object_start) *out_object_start = object_start;
+#ifdef PRECISE_REQUESTED_ALLOCSIZE
+		if (info->padding && info->padding[found_bitidx] <= object_size)
+		{
+			object_size -= info->padding[found_bitidx];
+		}
+#endif
 		if (out_object_size) *out_object_size = object_size;
 	}
 	assert(!found_ins || INSERT_DESCRIBES_OBJECT(found_ins));
