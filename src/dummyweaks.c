@@ -479,6 +479,7 @@ void *__liballocs_private_malloc(size_t sz)
 { return NULL; }
 void *__liballocs_private_realloc(void *ptr, size_t sz)
 { return NULL; }
+void __liballocs_add_arena_bitmap_info(void *info) {}
 void __liballocs_free_arena_bitmap_info(void *info)
 {}
 void __liballocs_uncache_all(const void *allocptr, unsigned long size)

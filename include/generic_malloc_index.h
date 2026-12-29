@@ -152,6 +152,7 @@ struct arena_bitmap_info
 	unsigned long bitmap_insert_count;
 	unsigned long biggest_allocated_object;
 	unsigned long biggest_unpromoted_object;
+	struct arena_bitmap_info *next, **pprev; /* a fork's child goes through them all */
 #ifdef TRACE_GENERIC_MALLOC_INDEX
 	/* Size the circular buffer of recently freed chunks */
 #define RECENTLY_FREED_SIZE 100
@@ -160,6 +161,8 @@ struct arena_bitmap_info
 	void **next_recently_freed_to_replace;// = &recently_freed[0];
 #endif
 };
+/* Once its mutex is initialized. */
+void __liballocs_add_arena_bitmap_info(struct arena_bitmap_info *info);
 void __free_arena_bitmap_and_info(void *info  /* really struct arena_bitmap_info * */);
 
 // this is only used for promotion
@@ -308,6 +311,7 @@ static inline struct arena_bitmap_info *ensure_arena_has_info(struct big_allocat
 		 * Why? It's because there is one bit in the bitmap for every MALLOC_ALIGN bytes
 		 * in the arena. So the number of bytes covered by one bitmap word is the product
 		 * of the two and is the unit of alignment for our region of coverage. */
+		__liballocs_add_arena_bitmap_info(info);
 		__atomic_store_n(&arena->suballocator_private, info, __ATOMIC_RELEASE);
 		__liballocs_unlock();
 	}

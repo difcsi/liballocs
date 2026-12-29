@@ -71,6 +71,8 @@ extern const char *meta_base;
 extern unsigned meta_base_len;
 const char *ensure_meta_base(void) __attribute__((visibility("hidden")));
 
+void __liballocs_inherit_mutex(pthread_mutex_t *m, int forking_tid) __attribute__((visibility("hidden")));
+
 /* Not librunt's, whose buffer all threads share. This one lives until the end of the enclosing block. */
 #define realpath_quick(arg) realpath((arg), (char[4096]){0})
 /* No thread-local buffer for this: our TLS has to fit in static TLS, and

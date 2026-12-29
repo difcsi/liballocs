@@ -1686,6 +1686,55 @@ void __liballocs_unlock(void)
 	BIG_UNLOCK
 }
 
+/* A fork's child has a copy of our locks, but only the forking thread. So that thread holds this
+ * lock over the fork: nothing changed under it is copied halfway, and the malloc indexes'
+ * mutexes, which guard no other multi-step change, can just be freed. A vfork's parent can't
+ * hold it for so long, as the child may wait for another of its threads. That child may find
+ * our data half-changed, but should only call execve or _exit. */
+#ifndef NO_PTHREADS
+void __arena_bitmap_infos_notify_fork_child(int forking_tid) __attribute__((visibility("hidden")));
+
+/* In the child. If the forking thread held it (e.g. in a SIGSEGV handler), it still does, under its new tid. */
+__attribute__((visibility("hidden")))
+void __liballocs_inherit_mutex(pthread_mutex_t *m, int forking_tid)
+{
+	if (!m->__data.__lock) return;
+	unsigned depth = (m->__data.__owner == forking_tid) ? m->__data.__count : 0;
+	*m = (pthread_mutex_t) PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+	while (depth--) pthread_mutex_lock(m);
+}
+#endif
+
+/* The state is the forking thread's tid, as the mutexes know it, or minus that if we don't hold the lock. */
+long __liballocs_before_fork(_Bool hold_lock)
+{
+#ifndef NO_PTHREADS
+	if (hold_lock)
+	{
+		__liballocs_lock();
+		return mutex.__data.__owner;
+	}
+	/* Not gettid: in the child of a raw fork, the mutexes still know us by our parent's. */
+	pthread_mutex_t m = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+	pthread_mutex_lock(&m);
+	return -m.__data.__owner;
+#else
+	return -1;
+#endif
+}
+void __liballocs_after_fork(long state, _Bool in_child)
+{
+#ifndef NO_PTHREADS
+	int forking_tid = (state > 0) ? state : -state;
+	if (in_child)
+	{
+		__liballocs_inherit_mutex(&mutex, forking_tid);
+		__arena_bitmap_infos_notify_fork_child(forking_tid);
+	}
+	if (state > 0) __liballocs_unlock();
+#endif
+}
+
 __attribute__((visibility("protected")))
 struct big_allocation *__lookup_bigalloc_from_root_by_suballocator(const void *mem, struct allocator *sub_a, void **out_object_start)
 {

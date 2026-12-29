@@ -35,12 +35,37 @@ int __currently_allocating;
 #endif
 // ditto this!
 #include "allocmeta.h"
+/* A vfork's child may get it in the middle of a change, so each store leaves it whole. */
+static struct arena_bitmap_info *arena_bitmap_infos;
 __attribute__((visibility("hidden")))
 void __free_arena_bitmap_and_info(void *info /* really struct arena_bitmap_info * */)
 {
 	struct arena_bitmap_info *the_info = info;
+	if (the_info)
+	{
+		__liballocs_lock();
+		__atomic_store_n(the_info->pprev, the_info->next, __ATOMIC_RELEASE);
+		if (the_info->next) the_info->next->pprev = the_info->pprev;
+		__liballocs_unlock();
+	}
 	if (the_info && the_info->bitmap) __private_free(the_info->bitmap);
 	if (the_info) __private_free(the_info);
+}
+__attribute__((visibility("protected")))
+void __liballocs_add_arena_bitmap_info(struct arena_bitmap_info *info)
+{
+	__liballocs_lock();
+	info->next = arena_bitmap_infos;
+	info->pprev = &arena_bitmap_infos;
+	if (info->next) info->next->pprev = &info->next;
+	__atomic_store_n(&arena_bitmap_infos, info, __ATOMIC_RELEASE);
+	__liballocs_unlock();
+}
+__attribute__((visibility("hidden")))
+void __arena_bitmap_infos_notify_fork_child(int forking_tid)
+{
+	for (struct arena_bitmap_info *info = arena_bitmap_infos; info; info = info->next)
+		__liballocs_inherit_mutex(&info->mutex, forking_tid);
 }
 
 /* Each allocsite is logically assigned a contiguous

@@ -122,6 +122,10 @@ struct big_allocation *__lookup_deepest_bigalloc(const void *mem);
  * and their bookkeeping, and in our private mallocs. */
 void __liballocs_lock(void);
 void __liballocs_unlock(void);
+/* Around a system call that copies our memory for a child. The first returns what to pass to the
+ * second, nonzero. */
+long __liballocs_before_fork(_Bool hold_lock);
+void __liballocs_after_fork(long state, _Bool in_child);
 /* How deep this thread is in our locks (the above, and the malloc indexes'),
  * counting from before it takes them. A signal whose handler is the program's
  * waits while this is nonzero, and comes at the last release: a handler that
