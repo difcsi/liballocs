@@ -120,7 +120,7 @@ __liballocs_get_inner_type(void *obj, unsigned skip_at_bottom)
 		/* returning a fresh uniqtype into a buffer, and (even) passing mcontext. */
 		u = u->make_precise(u,
 			NULL, 0,
-			(void*) obj, (void*) alloc_start, alloc_size_bytes, __builtin_return_address(0),
+			(void*) alloc_start, (void*) alloc_start, alloc_size_bytes, __builtin_return_address(0),
 			NULL);
 		/* FIXME: now ask the meta-alloc protocol to update that object's metadata to this type. */
 	}
