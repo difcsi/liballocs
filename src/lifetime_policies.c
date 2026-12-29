@@ -30,6 +30,16 @@ int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delre
 	return id;
 }
 
+/* As __liballocs_leaf_allocator_for, but we may be the first to ask about a lazily indexed region. */
+static inline struct allocator *leaf_allocator_claiming(const void *obj,
+		struct big_allocation **out_bigalloc)
+{
+	struct allocator *a = __liballocs_leaf_allocator_for(obj, out_bigalloc);
+	if (!a && __liballocs_notify_unindexed_address(obj))
+		a = __liballocs_leaf_allocator_for(obj, out_bigalloc);
+	return a;
+}
+
 static inline lifetime_insert_t *get_lifetime_insert_info(const void *obj,
 		const void **out_allocstart, void (**out_free_fn)(struct allocated_chunk *))
 {
@@ -37,7 +47,7 @@ static inline lifetime_insert_t *get_lifetime_insert_info(const void *obj,
 		return NULL;
 
 	struct big_allocation *maybe_the_allocation;
-	struct allocator *a = __liballocs_leaf_allocator_for(obj, &maybe_the_allocation);
+	struct allocator *a = leaf_allocator_claiming(obj, &maybe_the_allocation);
 	if (!a || !a->has_lifetime_insert) return NULL;
 
 	void *allocstart;
@@ -182,7 +192,7 @@ static unsigned long notify_copy_for_type(void *dest, const void *src, unsigned 
 static struct uniqtype *try_get_alloc_type(void *obj)
 {
 	struct big_allocation *maybe_the_allocation;
-	struct allocator *a = __liballocs_leaf_allocator_for(obj, &maybe_the_allocation);
+	struct allocator *a = leaf_allocator_claiming(obj, &maybe_the_allocation);
 	if (!a) return NULL;
 
 	// HACK: We want to avoid generating unrecognized heap alloc site errors
