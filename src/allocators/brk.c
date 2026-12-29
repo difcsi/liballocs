@@ -151,6 +151,19 @@ static struct big_allocation *add_detached_heap_mapping(void)
 	if (!augmented) abort();
 	return __add_mapping_sequence_bigalloc_with_seq(seq, __private_nommap_free);
 }
+void __brk_allocator_make_bigalloc(struct big_allocation *mapping_b, void *begin)
+{
+	brk_mapping_bigalloc = mapping_b;
+	__brk_bigalloc = __liballocs_new_bigalloc(
+		begin,
+		(uintptr_t) mapping_b->end - (uintptr_t) begin,
+		NULL, /* allocator_private */
+		NULL, /* allocator_private_free */
+		mapping_b /* parent */,
+		/* allocated_by */ &__brk_allocator
+	);
+	assert(__brk_bigalloc);
+}
 static void create_brk_bigalloc(void *curbrk)
 {
 	struct big_allocation *mapping_b = find_existing_brk_mapping(curbrk);
@@ -189,15 +202,7 @@ static void create_brk_bigalloc(void *curbrk)
 		}
 	}
 	assert(size > 0);
-	__brk_bigalloc = __liballocs_new_bigalloc(
-		brk_base_upper_bound,
-		size,
-		NULL, /* allocator_private */
-		NULL, /* allocator_private_free */
-		brk_mapping_bigalloc /* parent */,
-		/* allocated_by */ &__brk_allocator
-	);
-	assert(__brk_bigalloc);
+	__brk_allocator_make_bigalloc(brk_mapping_bigalloc, brk_base_upper_bound);
 	/* We expect the data segment's suballocator to be malloc.
 	 * We could pre-ordain that, but for uniformity with other
 	 * malloc arenas, we no longer do. The generic_malloc_index.h code

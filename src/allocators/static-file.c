@@ -378,6 +378,9 @@ struct big_allocation *plug_hole_or_abort(
 		|| 0 == strcmp(lower_seq->filename, realpath_quick(__ldso_name)));
 	assert(lower_seq->mappings[lower_seq->nused - 1].is_anon == 0);
 	struct mapping_sequence upper_seq_copy = *upper_seq;
+	/* Deleting the upper bigalloc also deletes any brk bigalloc in it. */
+	_Bool upper_has_brk = (highest_containing_mapping_bigalloc == brk_mapping_bigalloc);
+	void *brk_begin = upper_has_brk ? __brk_bigalloc->begin : NULL;
 	/* Now we can delete the upper bigalloc. */
 	_Bool success = __liballocs_delete_bigalloc_at(highest_containing_mapping_bigalloc->begin,
 		&__mmap_allocator);
@@ -398,6 +401,7 @@ struct big_allocation *plug_hole_or_abort(
 		assert(did_augment);
 	}
 	assert(lower_seq->end == upper_end);
+	if (upper_has_brk) __brk_allocator_make_bigalloc(lowest_containing_mapping_bigalloc, brk_begin);
 	return lowest_containing_mapping_bigalloc;
 hole_err: ;
 	_Bool is_ldso = (0 == strcmp(l->l_name, __ldso_name));
