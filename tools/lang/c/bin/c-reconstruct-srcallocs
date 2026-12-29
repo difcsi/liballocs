@@ -303,7 +303,7 @@ def main():
             if not os.access(cil, os.X_OK):
                 sys.exit("%s: can't run %s" % (NAME, cil))
             tree = SourceTree(source_dir, folder)
-            tree.paths_by_name      # once for all processes
+            tree.paths_by_name, info.ranges, info.jumps     # once for all processes
             life = os.pipe()
             do_jobs(find_jobs(object_calls, info, results), results, lambda job: Worker(job, info, tree, folder, known_files, life))
         finally:

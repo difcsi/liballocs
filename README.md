@@ -297,8 +297,9 @@ cache says why a line could not be read. The other limits are:
 * **An array of pointers can get a wrong type**: if two source files have
   different structs of the same name, the array can point to the other
   file's struct. This also happens with `allocscc`.
-* With `-Os`, `gcc` can make one call of two allocations. Both then have
-  the type of one of them, also with `allocscc`.
+* If two branches of an `if` allocate in the same way, `gcc` can make one
+  call of the two, with `-Os` or if it inlines a function there. Both then
+  have **the type of one of them**, also with `allocscc`.
 * If a macro is defined with a `-D` option, or in a generated or other
   header that is not in the directory, it can change the size of an
   allocation without being noticed, so that this gets a wrong type.
@@ -311,8 +312,13 @@ cache says why a line could not be read. The other limits are:
   (`-gdwarf-4` helps).
 * Two allocations on one source line that have different types get none,
   and neither does a line that also calls something through a pointer.
-* Functions that the linker or `gcc -O2` merged, because their code is the
-  same, can't be read.
+* If the linker or `gcc -O2` merges functions, because their code is the
+  same, their allocations get no type. The debugging information doesn't
+  say that `gcc` did so. It shows where the source names another function
+  than the one that is called, but not in two cases, where **the type can
+  be wrong**: if the function that is gone was called from one that a macro
+  defines, and that was merged too, or if only its address was used and the
+  binary has no symbol table.
 * Often only the start of the memory is described, for example a struct
   but not the text behind it.
 * A type that the source uses only in a `sizeof` is not in the debugging
