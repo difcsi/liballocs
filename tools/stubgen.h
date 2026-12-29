@@ -462,6 +462,7 @@ struct allocator ALLOC_ALLOCATOR_NAME(allocator_namefrag) = { \
 	.name = #allocator_namefrag, \
 	.get_info = get_info, \
 	.is_cacheable = 1, \
+	.has_lifetime_insert = (do_lifetime_policies) != 0, \
 	.ensure_big = ensure_big, \
 	.set_type = set_type, \
 	.get_size = (unsigned long (*)(void *)) sizefn, \
