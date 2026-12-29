@@ -942,12 +942,28 @@ liballocs_err_t extract_and_output_alloc_site_and_type(
 		void *alloc_site = (void*)(unsigned long) p_ins->initial.alloc_site;
 		if (out_site) *out_site = alloc_site;
 		struct allocsite_entry *entry = __liballocs_find_allocsite_entry_at(alloc_site);
+		_Bool may_resolve_later = 0;
+		/* Maybe the site is in an object not notified yet, e.g. queried from
+		 * its constructor inside dlopen. (Below user addresses it's what we
+		 * leave when we give up.) */
+		if (__builtin_expect(!entry && (char*) alloc_site >= MINIMUM_USER_ADDRESS, 0))
+		{
+			__liballocs_notify_unknown_static_address(alloc_site);
+			may_resolve_later = !__liballocs_allocsite_file_is_known(alloc_site);
+			if (!may_resolve_later) entry = __liballocs_find_allocsite_entry_at(alloc_site);
+		}
 		alloc_uniqtype = entry ? entry->uniqtype : NULL;
 		/* Remember the unrecog'd alloc sites we see. */
 		if (!alloc_uniqtype && alloc_site && 
 				!__liballocs_addrlist_contains(&__liballocs_unrecognised_heap_alloc_sites, alloc_site))
 		{
 			__liballocs_addrlist_add(&__liballocs_unrecognised_heap_alloc_sites, alloc_site);
+		}
+		if (__builtin_expect(may_resolve_later, 0))
+		{
+			/* Leave the site in the insert, for a later query to try again. */
+			++__liballocs_aborted_unrecognised_allocsite;
+			return &__liballocs_err_unrecognised_alloc_site;
 		}
 #ifdef NDEBUG
 		// install it for future lookups

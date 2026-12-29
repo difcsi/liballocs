@@ -118,6 +118,8 @@ struct allocsite_entry *__liballocs_find_allocsite_entry_at(
 		/* n */ file->allocsites_info->count,
 		proj);
 #undef proj
+	/* We have the nearest entry at or below, which may be for some other site. */
+	if (found && found->allocsite_vaddr != allocsite_vaddr) return NULL;
 	return found;
 }
 
@@ -154,4 +156,11 @@ const void *__liballocs_allocsite_by_id(allocsite_id_t id)
 	struct allocsite_entry *entry = __liballocs_allocsite_entry_by_id(id, &file_base_addr);
 	if (!entry) return NULL;
 	return (void*)(file_base_addr + entry->allocsite_vaddr);
+}
+/* Do we have the metadata of the file containing this site? If not, failing
+ * to find the site is not final. */
+_Bool __liballocs_allocsite_file_is_known(const void *allocsite)
+{
+	struct allocs_file_metadata *file = get_file(allocsite);
+	return file && __atomic_load_n(&file->metadata_loaded, __ATOMIC_ACQUIRE);
 }
