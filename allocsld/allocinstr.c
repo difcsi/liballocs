@@ -208,9 +208,18 @@ _Bool walk_all_ld_so_symbols(struct link_map *ld_so_link_map, void *arg)
 	bzero(&fake_meta, sizeof fake_meta);
 	int find_and_open_meta_libfile(struct allocs_file_metadata *meta);
 	fake_meta.m.l = ld_so_link_map;
-	fake_meta.m.filename = fake_meta.m.l->l_name;
+	char real_path[PATH_MAX];
+	fake_meta.m.filename = realpath(fake_meta.m.l->l_name, real_path);
+	if (!fake_meta.m.filename) fake_meta.m.filename = fake_meta.m.l->l_name;
 	int fd_meta = find_and_open_meta_libfile(&fake_meta);
-	if (fd_meta == -1) goto out_notloaded;
+	if (fd_meta == -1)
+	{
+		const char *ensure_meta_base(void);
+		fprintf(stderr, "allocsld: cannot instrument %s: no up-to-date metadata; "
+			"generate it with make -f <liballocs>/tools/Makefile.meta %s%s-meta.so\n",
+			fake_meta.m.filename, ensure_meta_base(), fake_meta.m.filename);
+		goto out_notloaded;
+	}
 	struct loadee_info ld_so_meta = load_from_fd(fd_meta, "metadata object for " SYSTEM_LDSO_PATH,
 		/* loadee_base_addr_hint */ (uintptr_t) 0, NULL, NULL);
 	if (!ld_so_meta.dynamic_vaddr || !ld_so_meta.dynamic) goto out; // harsh but go with it for now
