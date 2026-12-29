@@ -79,7 +79,7 @@ source_meta () {
 # second pass -- we read input grouped by source file then line number
 keep_old_source_line=0
 have_matched_this_source_line=0
-while read -r obj func addr sourcefile sourceline sourceline_end typ rest; do
+while IFS=$'\t' read -r obj func addr sourcefile sourceline sourceline_end typ rest; do
     #echo "read line for obj $obj sourcefile $sourcefile" 1>&2
     
     # We have our source-level metadata on fd 3
@@ -89,7 +89,7 @@ while read -r obj func addr sourcefile sourceline sourceline_end typ rest; do
             #echo "reading some more" 1>&2
             have_matched_this_source_line=0
             # for allocsite metadata, srcmeta_rest will be two fields: the target function and then the type name/descr
-            read -r srcmeta_sourcefile srcmeta_sourceline srcmeta_sourceline_end srcmeta_rest\
+            IFS=$'\t' read -r srcmeta_sourcefile srcmeta_sourceline srcmeta_sourceline_end srcmeta_rest\
               <&3 || break 1
             # when we run out of source info we still only break out of the source loop,
             # i.e. we want to exhaust all our obj lines

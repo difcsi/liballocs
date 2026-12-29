@@ -421,6 +421,17 @@ _Bool __liballocs_sigbus_sigaction(const struct __libc_sigaction *act,
 		struct __libc_sigaction *oldact);
 _Bool __liballocs_sigbus_signal(sighandler_t handler, sighandler_t *out_old);
 
+/* libsystrap calls it for a SIGILL that isn't from a trap */
+void __systrap_set_sigill_handler(void (*handler)(int, void *, void *));
+void (*__systrap_get_sigill_handler(void))(int, void *, void *);
+static sighandler_t set_program_sigill_handler(sighandler_t handler)
+{
+	sighandler_t old = (sighandler_t) __systrap_get_sigill_handler();
+	__systrap_set_sigill_handler((handler == SIG_DFL || handler == SIG_IGN) ? NULL
+		: (void (*)(int, void *, void *)) handler);
+	return old;
+}
+
 sighandler_t signal(int signum, sighandler_t handler)
 {
 	sighandler_t ret;
@@ -432,9 +443,7 @@ sighandler_t signal(int signum, sighandler_t handler)
 
 	if (signum == SIGILL)
 	{
-		debug_printf(0, "Ignoring program's request to install a SIGILL handler.\n");
-		errno = ENOTSUP;
-		ret = SIG_ERR;
+		ret = set_program_sigill_handler(handler);
 	}
 	else if (signum == SIGBUS && __liballocs_sigbus_signal(handler, &ret)) {}
 	else ret = orig_signal(signum, handler);
@@ -452,10 +461,12 @@ int sigaction(int signum, const struct __libc_sigaction *act,
 		if (!orig_sigaction) abort();
 	}
 	
-	if (signum == SIGILL && act != NULL)
+	if (signum == SIGILL)
 	{
-		debug_printf(0, "Ignoring program's request to install a SIGILL handler.\n");
+		sighandler_t old = act ? set_program_sigill_handler(act->sa_handler)
+			: (sighandler_t) __systrap_get_sigill_handler();
 		ret = orig_sigaction(SIGILL, NULL, oldact);
+		if (oldact) oldact->sa_handler = old;
 	}
 	else if (signum == SIGBUS && __liballocs_sigbus_sigaction(act, oldact)) ret = 0;
 	else

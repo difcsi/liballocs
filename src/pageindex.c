@@ -573,7 +573,8 @@ static void deferring_handler(int sig, siginfo_t *info, void *ucontext)
 	 * even blocked now), pending again with the same siginfo, for the last release
 	 * to unblock. */
 	unsigned long bit = 1ul << (sig - 1);
-	sigaddset(&((ucontext_t *) ucontext)->uc_sigmask, sig);
+	/* Not sigaddset: that refuses the signal by which libc's setuid reaches every thread. */
+	*(unsigned long *) &((ucontext_t *) ucontext)->uc_sigmask |= bit;
 	raw_rt_sigprocmask(SIG_BLOCK, &bit, NULL);
 	__liballocs_deferred_signals |= bit;
 	if (program_sigactions[sig].flags & SA_RESETHAND)
@@ -1569,6 +1570,32 @@ _Bool __liballocs_delete_bigalloc_at(const void *begin, struct allocator *a)
 	bigalloc_del(b);
 	BIG_UNLOCK;
 	return 1;
+}
+
+__attribute__((visibility("hidden")))
+void __liballocs_delete_files_within_range(const void *begin, const void *end)
+{
+	if (!pageindex) __pageindex_init();
+	int lock_ret;
+	BIG_LOCK
+	const char *cur = begin;
+	while (cur < (const char*) end)
+	{
+		struct big_allocation *b = BIDX(pageindex[PAGENUM(cur)]);
+		if (!b) { cur += PAGE_SIZE; continue; }
+		while (BIDX(b->parent)) b = BIDX(b->parent);
+		struct big_allocation *child = BIDX(b->first_child);
+		while (child)
+		{
+			struct big_allocation *next_child = BIDX(child->next_sib);
+			if (child->allocated_by == &__static_file_allocator
+				&& (char*) child->begin >= (char*) begin
+				&& (char*) child->end <= (char*) end) bigalloc_del(child);
+			child = next_child;
+		}
+		cur = b->end;
+	}
+	BIG_UNLOCK
 }
 
 __attribute__((visibility("hidden")))

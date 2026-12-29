@@ -522,6 +522,20 @@ out:
 	return p_insert;
 }
 
+static inline _Bool __generic_malloc_index_contains(struct allocator *a, void *userptr)
+{
+	struct big_allocation *arena = __lookup_bigalloc_from_root_by_suballocator(userptr,
+		a, NULL);
+	struct arena_bitmap_info *info = arena ? arena->suballocator_private : NULL;
+	if (!info) return 0;
+	int lock_ret;
+	BIG_LOCK
+	unsigned long idx = ((uintptr_t) userptr - (uintptr_t) info->bitmap_base_addr) / MALLOC_ALIGN;
+	_Bool ret = idx < info->nwords * BITMAP_WORD_NBITS && bitmap_get_l(info->bitmap, idx);
+	BIG_UNLOCK
+	return ret;
+}
+
 static inline void __generic_malloc_index_delete(struct allocator *a,
 	struct arena_bitmap_info *info,
 	void *userptr/*, size_t freed_usable_size*/,

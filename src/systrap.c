@@ -1,6 +1,5 @@
 #define _GNU_SOURCE
 #include <stddef.h>
-#include <alloca.h>
 #include <assert.h>
 #include <stdint.h>
 #include <sys/syscall.h>
@@ -28,6 +27,7 @@ void __liballocs_nudge_mmap(void **p_addr, size_t *p_length, int *p_prot, int *p
 void __liballocs_nudge_open(const char **p_pathname, int *p_flags, mode_t *p_mode, const void *caller);
 void __liballocs_nudge_openat(int *p_dirfd, const char **p_pathname, int *p_flags, mode_t *p_mode, const void *caller);
 void __mmap_allocator_notify_munmap(void *addr, size_t length, void *caller) __attribute__((weak));
+void __static_file_allocator_notify_munmap(void *addr, size_t length) __attribute__((weak));
 void __mmap_allocator_notify_mremap(void *ret, void *old_addr, size_t old_size, size_t new_size, int flags, void *new_address, void *caller)
 			__attribute__((weak));
 void __mmap_allocator_notify_mmap(void *ret, void *requested_addr, size_t length, int prot, int flags,
@@ -53,6 +53,8 @@ char *realpath(const char *path, char *resolved_path);
 int snprintf(char *str, size_t size, const char *format, ...);
 int open(const char *pathname, int flags, ...);
 int close(int fd);
+void *__private_nommap_malloc(size_t);
+void __private_nommap_free(void *);
 
 #define GUESS_CALLER(s) \
    generic_syscall_get_ip(s)
@@ -125,6 +127,7 @@ long munmap_replacement(struct generic_syscall *s)
 	/* Unpack the mmap arguments. */
 	void *addr = (void*) s->args[0];
 	size_t length = s->args[1];
+	if (&__static_file_allocator_notify_munmap) __static_file_allocator_notify_munmap(addr, length);
 	
 	/* Do the call. */
 	__liballocs_lock();
@@ -296,6 +299,9 @@ long openat_replacement(struct generic_syscall *s)
 	return ret;
 }
 
+#ifndef CLONE_CLEAR_SIGHAND
+#define CLONE_CLEAR_SIGHAND 0x100000000ULL
+#endif
 /* We own SIGILL: every trapped syscall is a ud2. The preload's signal() and
  * sigaction() refuse to replace our handler, but other paths (sysv_signal,
  * sigset, raw syscall) reach rt_sigaction directly, so turn any change of
@@ -304,7 +310,26 @@ static void pre_handling(struct generic_syscall *gsp)
 {
 	if (gsp->syscall_number == SYS_rt_sigaction
 			&& (int) gsp->args[0] == /*SIGILL*/ 4
-			&& gsp->args[1] != 0) gsp->args[1] = 0;
+			&& gsp->args[1] != 0)
+	{
+		/* Not a reset: a posix_spawn child does those, in our memory. */
+		void *handler = *(void **) gsp->args[1];
+		if (handler != /* SIG_DFL */ (void*) 0 && handler != /* SIG_IGN */ (void*) 1)
+			__systrap_set_sigill_handler((void (*)(int, void *, void *)) handler);
+		gsp->args[1] = 0;
+	}
+	/* Nor may a new process start without our handler. */
+	if (gsp->syscall_number == SYS_clone3 && gsp->args[0]
+			&& (*(unsigned long long *) gsp->args[0] & CLONE_CLEAR_SIGHAND))
+	{
+		static __thread unsigned long long args[16]; /* the program's may be read-only */
+		if ((unsigned long) gsp->args[1] <= sizeof args)
+		{
+			__builtin_memcpy(args, (void*) gsp->args[0], gsp->args[1]);
+			args[0] &= ~CLONE_CLEAR_SIGHAND;
+			gsp->args[0] = (long) args;
+		}
+	}
 }
 
 static int maybe_trap_map_cb(struct maps_entry *ent, char *linebuf, void *interpreter_fname_as_void)
@@ -334,6 +359,10 @@ _Bool __lookup_static_allocation_by_name(struct link_map *l, const char *name,
 	void **out_addr, size_t *out_len) __attribute__((weak));
 
 static _Bool found_a_brk_or_sbrk;
+
+/* for runtimes that stop threads */
+void *__systrap_current_saved_sp(void) { return __systrap_saved_sp_internal(); }
+void *__systrap_current_saved_ip(void) { return __systrap_saved_ip_internal(); }
 
 /* This is logically a constructor, since it's important that it happens before
  * much stuff has been memory-mapped. BUT we have to hand off smoothly from the
@@ -393,6 +422,8 @@ void __liballocs_systrap_init(void)
 	}
 	if (!interpreter_fname) abort();
 
+	// a clone child shouldn't return through our handler
+	__systrap_clone_child_direct_sigreturn = 1;
 	// we're about to start rewriting syscall instructions, so be ready
 	install_sigill_handler();
 	
@@ -403,24 +434,32 @@ void __liballocs_systrap_init(void)
 	if (!(ret > 0)) abort();
 	int fd = open(proc_buf, O_RDONLY);
 	if (fd == -1) abort();
-	/* Copy the whole file into a buffer.
-	 * FIXME: librunt has its own utility code for this now; use it. */
-	const size_t filebuf_sz = 64 * 8192;
-	char *filebuf = alloca(64 * 8192); // HACK: guessing maximum /proc/pid/maps file size
-	char *filebuf_pos = filebuf;
-	const size_t amt_to_read = 4096;
-	ssize_t amt_read = 0;
-	do
+	/* Copy the whole file into a buffer, because trapping changes the maps.
+	 * The private heap is already mapped. If the file doesn't fit, we start again. */
+	char *filebuf;
+	size_t len;
+	for (size_t bufsz = 131072; ; bufsz *= 2)
 	{
-		if (filebuf + filebuf_sz - filebuf_pos < amt_to_read) break; // shouldn't happen
-		amt_read = read(fd, filebuf_pos, amt_to_read);
-		if (amt_read != -1) filebuf_pos += amt_read;
-	} while (amt_read > 0);
-	struct maps_buf m = { filebuf, 0, filebuf_pos - filebuf };
+		ssize_t nread = -1;
+		len = 0;
+		filebuf = __private_nommap_malloc(bufsz);
+		while (filebuf && 0 < (nread = read(fd, filebuf + len, bufsz - len))) len += nread;
+		if (nread < 0)
+		{
+			write_string("liballocs panic: could not read all of /proc/self/maps "
+				"(read error, or too big for the private heap)\n");
+			abort();
+		}
+		if (len < bufsz) break;
+		__private_nommap_free(filebuf);
+		lseek(fd, 0, SEEK_SET);
+	}
+	close(fd);
+	struct maps_buf m = { filebuf, 0, len };
 	char linebuf[8192];
 	for_each_maps_entry((intptr_t) &m, get_a_line_from_maps_buf,
 		linebuf, sizeof linebuf, &entry, maybe_trap_map_cb, (void*) interpreter_fname);
-	close(fd);
+	__private_nommap_free(filebuf);
 	__liballocs_systrap_is_initialized = 1;
 }
 

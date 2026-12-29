@@ -118,6 +118,53 @@ void ( __attribute__((constructor(102))) __static_file_allocator_init)(void)
 // we define this a bit closer to the allocating code, but declare it now
 static void free_file_metadata(void *afm);
 
+#define MAX_UNLOAD_CALLBACKS 8
+static void (*unload_callbacks[MAX_UNLOAD_CALLBACKS])(const void *, const void *);
+static _Bool have_unload_callbacks;
+
+__attribute__((visibility("protected")))
+_Bool __liballocs_register_file_unload_callback(void (*fn)(const void *begin, const void *end))
+{
+	for (unsigned i = 0; i < MAX_UNLOAD_CALLBACKS; ++i)
+	{
+		void (*expected)(const void *, const void *) = NULL;
+		if (__atomic_compare_exchange_n(&unload_callbacks[i], &expected, fn, 0,
+			__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+		{
+			__atomic_store_n(&have_unload_callbacks, 1, __ATOMIC_SEQ_CST);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void call_unload_callbacks(struct allocs_file_metadata *afm)
+{
+	struct big_allocation *b = &big_allocations[1];
+	while (!(BIGALLOC_IN_USE(b) && b->allocated_by == &__static_file_allocator
+		&& b->allocator_private == afm)) if (++b == &big_allocations[NBIGALLOCS]) abort();
+	const void *begin = b->begin, *end = ROUND_UP_PTR(b->end, PAGE_SIZE);
+	for (unsigned i = 0; i < MAX_UNLOAD_CALLBACKS; ++i)
+	{
+		void (*fn)(const void *, const void *) = __atomic_load_n(&unload_callbacks[i], __ATOMIC_SEQ_CST);
+		if (!fn) continue;
+		if ((char*) fn >= (char*) begin && (char*) fn < (char*) end)
+		{
+			__atomic_store_n(&unload_callbacks[i], NULL, __ATOMIC_SEQ_CST);
+		}
+		else fn(begin, end);
+	}
+}
+
+void __static_file_allocator_notify_munmap(void *addr, size_t length)
+{
+	if (!__atomic_load_n(&have_unload_callbacks, __ATOMIC_SEQ_CST)) return;
+	uintptr_t end = ROUND_UP((uintptr_t) addr + length, PAGE_SIZE);
+	if ((uintptr_t) addr % PAGE_SIZE || end < (uintptr_t) addr
+		|| end > (uintptr_t) MAXIMUM_USER_ADDRESS) return;
+	__liballocs_delete_files_within_range(addr, (void*) end);
+}
+
 struct dso_vaddr_bounds
 {
 	uintptr_t lowest_mapped_vaddr;
@@ -222,6 +269,11 @@ struct file_metadata *__static_file_allocator_metadata_by_addr(const void *addr)
 struct file_metadata *__wrap___runt_files_metadata_by_addr(const void *addr)
 		__attribute__((alias("__static_file_allocator_metadata_by_addr")));
 
+static int copy_info_cb(struct dl_phdr_info *info, size_t size, void *copy)
+{
+	*(struct dl_phdr_info *) copy = *info;
+	return 1;
+}
 static void load_metadata(struct allocs_file_metadata *meta, void *handle)
 {
 	/* Load the separate meta-object for this object. */
@@ -229,8 +281,10 @@ static void load_metadata(struct allocs_file_metadata *meta, void *handle)
 	struct load_and_init_all_metadata_args args = {
 		.in_meta = meta
 	};
-	int ret_meta = dl_for_one_object_phdrs(handle,
-		load_and_init_all_metadata_for_one_object, &args);
+	/* Not in the callback: ld.so holds a lock there that its dlopen() takes after another. */
+	struct dl_phdr_info info;
+	if (dl_for_one_object_phdrs(handle, copy_info_cb, &info))
+		load_and_init_all_metadata_for_one_object(&info, sizeof info, &args);
 	meta->meta_obj_handle = args.out_handle;
 	// meta_obj_handle may be null -- we continue either way
 	meta->extrasym = (meta->meta_obj_handle ? dlsym(meta->meta_obj_handle, "extrasyms") : NULL);
@@ -452,6 +506,16 @@ struct file_metadata *__static_file_allocator_notify_load(void *handle, const vo
 	 * See the hack in mmap.c. */
 	struct dso_vaddr_bounds bounds = get_dso_vaddr_bounds(handle);
 	assert(bounds.lowest_mapped_vaddr != (uintptr_t) -1);
+	/* If several threads dlopen() it at the same time, only the first gets past here. */
+	__liballocs_lock();
+	struct big_allocation *already = __lookup_bigalloc_from_root(l->l_ld,
+		&__static_file_allocator, NULL);
+	if (already)
+	{
+		struct allocs_file_metadata *meta = already->allocator_private;
+		__liballocs_unlock();
+		return meta ? &meta->m : NULL;
+	}
 	struct big_allocation *lowest_containing_mapping_bigalloc = NULL;
 	struct mapping_entry *m = __liballocs_get_memory_mapping(
 		(void*) (l->l_addr + bounds.lowest_mapped_vaddr),
@@ -493,6 +557,7 @@ struct file_metadata *__static_file_allocator_notify_load(void *handle, const vo
 		&__static_file_allocator
 	);
 	b->suballocator = &__static_segment_allocator;
+	__liballocs_unlock();
 	/* Now we're ready to call librunt... it will allocate the metadata 
 	 * for us (by callback to __alloc_file_metadata). */
 	struct file_metadata *fm = __real___runt_files_notify_load(handle, load_site);
@@ -597,6 +662,7 @@ _Bool __liballocs_notify_unknown_static_address(const void *addr)
 static void free_file_metadata(void *afm_as_void)
 {
 	struct allocs_file_metadata *afm = (struct allocs_file_metadata *) afm_as_void;
+	if (__atomic_load_n(&have_unload_callbacks, __ATOMIC_SEQ_CST)) call_unload_callbacks(afm);
 	__runt_deinit_file_metadata(&afm->m);
 	__private_free(afm);
 }
@@ -633,12 +699,13 @@ void __static_file_allocator_notify_unload(const char *copied_filename)
 				struct allocs_file_metadata *afm = (struct allocs_file_metadata *) b->allocator_private;
 				if (0 == strcmp(copied_filename, afm->m.filename))
 				{
-					/* unload meta-object */
-					dlclose(afm->meta_obj_handle);
+					void *meta_obj_handle = afm->meta_obj_handle;
 					/* It's a match, so delete. FIXME: don't match by name (fragile);
 					 * load addr is better */
 					__liballocs_delete_bigalloc_at(b->begin, &__static_file_allocator);
 					// this will call the callback free_func we installed in the bigalloc
+					/* unload meta-object */
+					if (meta_obj_handle) dlclose(meta_obj_handle);
 				}
 			}
 		}

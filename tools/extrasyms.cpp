@@ -102,8 +102,17 @@ int main(int argc, char **argv)
 
 	auto statics = root.get_sanely_described_statics();
 	cout << "#include <elf.h>\n"
-	     << "const char (__attribute__((section(\".extrastrtab\"))) extrastr)[] = \"\";\n";
-	cout << "const " ElfWstr(Elf, _Sym) " extrasyms[] __attribute__((section(\".extrasymtab\"))) = {\n\t(" ElfWstr(Elf, _Sym) ") { .st_name = 0 }\n};" << endl;
+	     << "__asm__(\".pushsection .extrastrtab, \\\"a\\\"\\n\\\n\
+		.globl extrastr\\n\\\n\
+		.type extrastr, STT_OBJECT\\n\\\n\
+		extrastr: .byte 0\\n\\\n\
+		.popsection\");\n";
+	cout << "__asm__(\".pushsection .extrasymtab, \\\"a\\\"\\n\\\n\
+		.globl extrasyms\\n\\\n\
+		.type extrasyms, STT_OBJECT\\n\\\n\
+		.balign " << alignof (ElfW(Sym)) << "\\n\\\n\
+		extrasyms: .zero " << sizeof (ElfW(Sym)) << "\\n\\\n\
+		.popsection\");\n";
 	cout << "#define APPEND_STRING(s) \\\n\
 		__asm__(\".pushsection .extrastrtab\\n\\\n\
 			.asciz \\\"\"s \"\\\"\" )" << std::endl;
