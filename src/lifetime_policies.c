@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <stdio.h>
 #include "liballocs_private.h"
 
 #ifndef LIFETIME_POLICIES
@@ -17,8 +18,8 @@ static struct lifetime_policy __lifetime_policies[LIFETIME_POLICIES];
 
 int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delref)
 {
-	int id = __last_free_lifetime_policy_id++;
-	if (id > LIFETIME_POLICIES) return -1;
+	unsigned id = __atomic_fetch_add(&__last_free_lifetime_policy_id, 1, __ATOMIC_RELAXED);
+	if (id >= LIFETIME_POLICIES) return -1;
 
 	__lifetime_policies[id] = (struct lifetime_policy)
 	{
@@ -29,6 +30,16 @@ int __liballocs_register_gc_policy(__gc_callback_t addref, __gc_callback_t delre
 	return id;
 }
 
+/* As __liballocs_leaf_allocator_for, but we may be the first to ask about a lazily indexed region. */
+static inline struct allocator *leaf_allocator_claiming(const void *obj,
+		struct big_allocation **out_bigalloc)
+{
+	struct allocator *a = __liballocs_leaf_allocator_for(obj, out_bigalloc);
+	if (!a && __liballocs_notify_unindexed_address(obj))
+		a = __liballocs_leaf_allocator_for(obj, out_bigalloc);
+	return a;
+}
+
 static inline lifetime_insert_t *get_lifetime_insert_info(const void *obj,
 		const void **out_allocstart, void (**out_free_fn)(struct allocated_chunk *))
 {
@@ -36,8 +47,8 @@ static inline lifetime_insert_t *get_lifetime_insert_info(const void *obj,
 		return NULL;
 
 	struct big_allocation *maybe_the_allocation;
-	struct allocator *a = __liballocs_leaf_allocator_for(obj, NULL, &maybe_the_allocation);
-	if (!a || !ALLOCATOR_HANDLE_LIFETIME_INSERT(a)) return NULL;
+	struct allocator *a = leaf_allocator_claiming(obj, &maybe_the_allocation);
+	if (!a || !a->has_lifetime_insert) return NULL;
 
 	void *allocstart;
 	struct liballocs_err *err = a->get_info((void *) obj, maybe_the_allocation,
@@ -46,7 +57,7 @@ static inline lifetime_insert_t *get_lifetime_insert_info(const void *obj,
 	if (out_allocstart) *out_allocstart = allocstart;
 	if (out_free_fn) *out_free_fn = a->free;
 
-	return lifetime_insert_for_chunk(allocstart);
+	return lifetime_insert_for_chunk(allocstart, a->get_size);
 }
 
 void __liballocs_attach_lifetime_policy(int policy_id, const void *obj)
@@ -54,7 +65,7 @@ void __liballocs_attach_lifetime_policy(int policy_id, const void *obj)
 	assert(policy_id >= 0);
 
 	lifetime_insert_t *lti = get_lifetime_insert_info(obj, NULL, NULL);
-	if (lti) *lti |= LIFETIME_POLICY_FLAG(policy_id);
+	if (lti) lifetime_policies_set(lti, LIFETIME_POLICY_FLAG(policy_id));
 }
 
 void __liballocs_detach_lifetime_policy(int policy_id, const void *obj)
@@ -66,8 +77,9 @@ void __liballocs_detach_lifetime_policy(int policy_id, const void *obj)
 	lifetime_insert_t *lti = get_lifetime_insert_info(obj, &allocstart, &free_fn);
 	if (lti)
 	{
-		*lti &= ~LIFETIME_POLICY_FLAG(policy_id);
-		if (!*lti) free_fn((struct allocated_chunk *) allocstart);
+		/* only the detach that empties them frees */
+		unsigned flag = LIFETIME_POLICY_FLAG(policy_id);
+		if (lifetime_policies_clear(lti, flag) == flag) free_fn((struct allocated_chunk *) allocstart);
 	}
 }
 
@@ -78,10 +90,10 @@ void __notify_ptr_write(const void **dest, const void *val)
 	const void *old_val = *dest;
 	const void *old_allocstart;
 	lifetime_insert_t *old_lti = get_lifetime_insert_info(old_val, &old_allocstart, NULL);
-	if (old_lti && HAS_LIFETIME_POLICIES_ATTACHED(*old_lti))
+	if (old_lti && HAS_LIFETIME_POLICIES_ATTACHED(old_lti->common.lifetime_policies))
 	{
 		// Must be saved on stack to prevent use after free of old_lti
-		lifetime_insert_t policies_attached = *old_lti;
+		unsigned policies_attached = old_lti->common.lifetime_policies;
 		for (unsigned i = 1; i < LIFETIME_POLICIES; ++i)
 		{
 			if (policies_attached & LIFETIME_POLICY_FLAG(i))
@@ -94,11 +106,11 @@ void __notify_ptr_write(const void **dest, const void *val)
 
 	const void *new_allocstart;
 	lifetime_insert_t *new_lti = get_lifetime_insert_info(val, &new_allocstart, NULL);
-	if (new_lti && HAS_LIFETIME_POLICIES_ATTACHED(*new_lti))
+	if (new_lti && HAS_LIFETIME_POLICIES_ATTACHED(new_lti->common.lifetime_policies))
 	{
 		for (unsigned i = 1; i < LIFETIME_POLICIES; ++i)
 		{
-			if (*new_lti & LIFETIME_POLICY_FLAG(i))
+			if (new_lti->common.lifetime_policies & LIFETIME_POLICY_FLAG(i))
 			{
 				__lifetime_policies[i].addref(new_allocstart, dest);
 			}
@@ -177,10 +189,10 @@ static unsigned long notify_copy_for_type(void *dest, const void *src, unsigned 
 }
 
 // Similar to __liballocs_get_alloc_type but should not generate any errors
-static struct uniqtype *try_get_alloc_type(void *obj)
+static struct uniqtype *try_get_alloc_type(void *obj, unsigned long *out_size)
 {
 	struct big_allocation *maybe_the_allocation;
-	struct allocator *a = __liballocs_leaf_allocator_for(obj, NULL, &maybe_the_allocation);
+	struct allocator *a = leaf_allocator_claiming(obj, &maybe_the_allocation);
 	if (!a) return NULL;
 
 	// HACK: We want to avoid generating unrecognized heap alloc site errors
@@ -190,7 +202,7 @@ static struct uniqtype *try_get_alloc_type(void *obj)
 
 	struct uniqtype *type;
 	struct liballocs_err *err = a->get_info((void *) obj, maybe_the_allocation,
-		&type, NULL, NULL, NULL);
+		&type, NULL, out_size, NULL);
 
 	__liballocs_unrecognised_heap_alloc_sites.count = unrecognized_heap_alloc_site_count;
 	if (err) return NULL;
@@ -205,7 +217,7 @@ void __notify_copy(void *dest, const void *src, unsigned long n)
 	// Is it too expansive ?? Do we really need to loop ?
 	while (n >= sizeof(void *))
 	{
-		struct uniqtype *typ = try_get_alloc_type(dest);
+		struct uniqtype *typ = try_get_alloc_type(dest, NULL);
 		if (!typ)
 		{
 			debug_printf(1, "No type information for copied memory at %p\n", dest);
@@ -221,8 +233,11 @@ void __notify_copy(void *dest, const void *src, unsigned long n)
 void __notify_free(void *dest)
 {
 	if (!__liballocs_is_initialized) return; // Do nothing until initialized
-	struct uniqtype *typ = try_get_alloc_type(dest);
+	unsigned long size = 0;
+	struct uniqtype *typ = try_get_alloc_type(dest, &size);
 	if (!typ) return;
-	notify_copy_for_type(dest, NULL, UNIQTYPE_SIZE_IN_BYTES(typ), typ);
+	/* a heap array's type has no length */
+	if (size > UNIQTYPE_SIZE_IN_BYTES(typ)) size = UNIQTYPE_SIZE_IN_BYTES(typ);
+	notify_copy_for_type(dest, NULL, size, typ);
 }
 

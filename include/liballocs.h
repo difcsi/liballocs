@@ -851,7 +851,8 @@ static inline int __liballocs_walk_stack(int (*cb)(void *, void *, void *, void 
  * policies agree to delete it.
  *
  * For the moment there are two kind of policies:
- * - Explicit deallocation (by calling the deallocation function directly)
+ * - Explicit deallocation (policy 0): the owner has not let go. Set on every
+ *   object from its allocation; its allocator decides what ends it
  * - Garbage collection (keep track of all pointers through write barriers) */
 
 /* Garbage collection policies are defined by two callback functions called on

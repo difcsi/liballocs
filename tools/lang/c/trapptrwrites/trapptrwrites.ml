@@ -105,7 +105,15 @@ let trapPtrWrites file =
           | _ -> tail
       in
 
+      let isMemCopyName n =
+        n = "memcpy" || n = "memmove"
+        || n = "__builtin_memcpy" || n = "__builtin_memmove"
+      in
       match i with
+      | Call (ret, (Lval (Var f, NoOffset) as fexp), ([dest; src; n] as args), l, el)
+          when isMemCopyName f.vname ->
+          ChangeTo [ Call (ret, fexp, args, l, el);
+                     Call (None, Lval (var notifyCopyFun), [dest; src; n], l, el) ]
       | Set (lv, _, _, _) | Call (Some lv, _, _, _, _) when not (lvNeedTrapCalls lv) ->
           SkipChildren
       | Set(lv, Lval rv, l, _) ->

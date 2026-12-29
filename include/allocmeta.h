@@ -357,6 +357,7 @@ struct allocator
 	const char *name;
 	unsigned min_alignment;
 	_Bool is_cacheable; /* HACK. FIXME: check libcrunch / is_a_cache really gets invalidated by all allocators. */
+	_Bool has_lifetime_insert; /* each chunk ends in a struct insert, and 'free' may be called when its last policy goes */
 	ALLOC_REFLECTIVE_API(__allocmeta_fun_ptr, __allocmeta_fun_arg)
 	/* Put the base API last, because it's least likely to take non-NULL values. */
 	ALLOC_BASE_API(__allocmeta_fun_ptr, __allocmeta_fun_arg)
@@ -456,8 +457,6 @@ extern struct allocator __generic_uniform_allocator; /* usual suballoc impl */
 // extern struct allocator __global_obstack_allocator;
 
 // FIXME: we should probably have per-allocator headers for the stuff below
-
-#define ALLOCATOR_HANDLE_LIFETIME_INSERT(a) ((a) == &__default_lib_malloc_allocator)
 
 size_t __alloca_usable_size(void *ptr);
 

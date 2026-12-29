@@ -113,18 +113,14 @@ AC_ARG_ENABLE([fake-libunwind],
               [enable_fake_libunwind=${enableval}])
 AC_ARG_ENABLE([lifetime-policies],
               AS_HELP_STRING([--enable-lifetime-policies@<:@=NB@:>@],
-                             [Enable the lifetime extension interface, with at most NB distinct policies, or 8 if NB is not provided [disabled by default]]),
+                             [Enable the lifetime extension interface, with at most NB distinct policies (up to 4), or 4 if NB is not provided [disabled by default]]),
               [case ${enableval} in
                   no) lifetime_policies=0 ;;
-                  yes) lifetime_policies=8 ;;
+                  yes) lifetime_policies=4 ;;
                   *) lifetime_policies=${enableval} ;;
                esac
                case ${lifetime_policies} in
-                  0) ;;
-                  8) lifetime_insert_type="uint8_t" ;;
-                  16) lifetime_insert_type="uint16_t" ;;
-                  32) lifetime_insert_type="uint32_t" ;;
-                  64) lifetime_insert_type="uint64_t" ;;
+                  [[0-4]]) ;;
                   *) AC_MSG_ERROR([bad value ${enableval} for --enable-lifetime-policies])
                esac],
               [lifetime_policies=0])
@@ -136,9 +132,7 @@ AS_IF([test "x$enable_fake_libunwind" = "xyes"],
       [AC_DEFINE([USE_FAKE_LIBUNWIND],1,[Defined if using our own version of libunwind])])
 AS_IF([test $lifetime_policies != 0],
       [AC_DEFINE_UNQUOTED([LIFETIME_POLICIES], [$lifetime_policies],
-                          [When lifetime extenstion is available this macro expands to the number of available lifetime policies, else it is undefined])
-       AC_DEFINE_UNQUOTED([LIFETIME_INSERT_TYPE], [$lifetime_insert_type],
-                          [Expands to the type of lifetime inserts])])
+                          [When lifetime extenstion is available this macro expands to the number of available lifetime policies, else it is undefined])])
 AS_IF([test "x$precise_requested_allocsize" = "xyes"],
       [AC_DEFINE([PRECISE_REQUESTED_ALLOCSIZE],1,[If defined, liballocs needs to return the precise requested size on size queries])])
 

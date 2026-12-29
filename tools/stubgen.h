@@ -12,6 +12,9 @@ CURRENT_ALLOC_VARS_QUALIFIERS void *__current_allocfn CURRENT_ALLOC_VARS_QUALIFI
 CURRENT_ALLOC_VARS_QUALIFIERS size_t __current_allocsz CURRENT_ALLOC_VARS_QUALIFIERS_POST;
 CURRENT_ALLOC_VARS_QUALIFIERS int __currently_freeing CURRENT_ALLOC_VARS_QUALIFIERS_POST;
 CURRENT_ALLOC_VARS_QUALIFIERS int __currently_allocating CURRENT_ALLOC_VARS_QUALIFIERS_POST;
+#ifndef ALLOC_EVENT_THREAD_LOCAL
+#define ALLOC_EVENT_THREAD_LOCAL __thread
+#endif
 
 /* these are our per-allocfn caller wrappers */
 
@@ -345,7 +348,7 @@ void __unindex_small_alloc(void *ptr, int level);
 #define ALLOC_ALLOCATOR_NAME(frag) frag ## _allocator
 #define ALLOC_EVENT_INDEXING_DEFS4(allocator_namefrag, index_namefrag, sizefn, initial_lifetime_policies /* 0 => no lifetime policies */ ) \
 ALLOC_EVENT_ATTRIBUTES void ALLOC_EVENT(post_init)(void) {} \
-__attribute__((visibility("hidden"))) __thread size_t ALLOC_EVENT(realloc_requested_size); \
+__attribute__((visibility("hidden"))) ALLOC_EVENT_THREAD_LOCAL size_t ALLOC_EVENT(realloc_requested_size); \
 ALLOC_EVENT_ATTRIBUTES \
 void  \
 ALLOC_EVENT(post_successful_alloc)(void *allocptr, size_t modified_size, size_t modified_alignment, \
@@ -358,7 +361,7 @@ ALLOC_EVENT(post_successful_alloc)(void *allocptr, size_t modified_size, size_t 
 	if (initial_lifetime_policies) /* always statically known but we can't #ifdef here */ \
 	{ \
 		INSERT_TYPE *lti = insert_for_chunk(allocptr /* == userptr */, sizefn); \
-		if (lti) lti->common.lifetime_policies |= initial_lifetime_policies; \
+		if (lti) lti->common.lifetime_policies = initial_lifetime_policies; \
 		/* GitHub issue #21: make initial_lifetime_policies caller-sensitive somehow? */ \
 	} \
 } \
@@ -385,8 +388,8 @@ int ALLOC_EVENT(pre_nonnull_free)(void *userptr, size_t freed_usable_size) \
 	if (initial_lifetime_policies) /* always statically known but we can't #ifdef here */ \
 	{ \
 		INSERT_TYPE *lti = insert_for_chunk(userptr, sizefn); \
-		lti->common.lifetime_policies &= ~LIFETIME_POLICY_FLAG(0); /* ZMTODO: This should not be 0 by default, but the one corresponding to this free */ \
-		if (lti->common.lifetime_policies != 0) return 1; /* Cancel free if we are still alive */ \
+		unsigned flag = MANUAL_DEALLOCATION_FLAG; /* the owner's hold, whatever the allocator */ \
+		if (lifetime_policies_clear(lti, flag) & ~flag) return 1; /* Cancel free if we are still alive */ \
 		__notify_free(userptr); \
 	} \
 	index_namefrag ## _index_delete(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), \
@@ -399,6 +402,9 @@ ALLOC_EVENT_ATTRIBUTES \
 void ALLOC_EVENT(post_nonnull_free)(void *userptr) \
 {} \
  \
+/* From the pre hook to the post hook; only the allocator itself can nest reallocs. */ \
+static ALLOC_EVENT_THREAD_LOCAL unsigned char allocator_namefrag ## _realloc_policies[4]; \
+static ALLOC_EVENT_THREAD_LOCAL unsigned allocator_namefrag ## _realloc_depth; \
 ALLOC_EVENT_ATTRIBUTES \
 void ALLOC_EVENT(pre_nonnull_nonzero_realloc)(void *userptr, size_t size, const void *caller) \
 { \
@@ -419,6 +425,10 @@ void ALLOC_EVENT(pre_nonnull_nonzero_realloc)(void *userptr, size_t size, const 
 	/* For those, does it matter if we delete and then re-create the bigalloc record? */ \
 	/* I don't see why it should. */ \
 	ALLOC_EVENT(realloc_requested_size) = size; \
+	/* FIXME: an attach or detach by another thread during the realloc is lost. */ \
+	if (initial_lifetime_policies) \
+		allocator_namefrag ## _realloc_policies[allocator_namefrag ## _realloc_depth++ % 4] = \
+			__atomic_load_n(lifetime_policies_byte(insert_for_chunk(userptr, sizefn)), __ATOMIC_ACQUIRE) >> 4; \
 	index_namefrag ## _index_delete(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), \
 		arena_info_for_userptr(&ALLOC_ALLOCATOR_NAME(allocator_namefrag), userptr), \
 		userptr/*, malloc_usable_size(ptr)*/, sizefn); \
@@ -442,6 +452,24 @@ void ALLOC_EVENT(post_nonnull_nonzero_realloc)(void *userptr, \
 		new_allocptr, \
 		sizefn\
 	); \
+	if (initial_lifetime_policies) \
+	{ \
+		unsigned policies = allocator_namefrag ## _realloc_policies[--allocator_namefrag ## _realloc_depth % 4]; \
+		if (new_allocptr && new_allocptr != userptr) \
+		{ \
+			insert_for_chunk(new_allocptr, sizefn)->common.lifetime_policies = MANUAL_DEALLOCATION_FLAG; \
+			static _Bool warned; \
+			if (HAS_LIFETIME_POLICIES_ATTACHED(policies) && !__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED)) \
+				fputs("liballocs: realloc moved a block that a lifetime policy still holds; " \
+					"its holder now refers to freed memory. Fix: do not realloc memory a language runtime holds\n", stderr); \
+		} \
+		else \
+		{ \
+			INSERT_TYPE *lti = insert_for_chunk(userptr, sizefn); \
+			lifetime_policies_clear(lti, ~policies & 0xf); \
+			lifetime_policies_set(lti, policies); \
+		} \
+	} \
 }
 /* Now the allocator itself. */
 #define ALLOC_EVENT_ALLOCATOR_DEFS4(allocator_namefrag, index_namefrag, sizefn, do_lifetime_policies) \
@@ -469,8 +497,10 @@ struct allocator ALLOC_ALLOCATOR_NAME(allocator_namefrag) = { \
 	.name = #allocator_namefrag, \
 	.get_info = get_info, \
 	.is_cacheable = 1, \
+	.has_lifetime_insert = (do_lifetime_policies) != 0, \
 	.ensure_big = ensure_big, \
 	.set_type = set_type, \
+	.get_size = (unsigned long (*)(void *)) sizefn, \
 	.free = (void (*)(struct allocated_chunk *)) free, \
 	.arena_reshaped = index_namefrag ## _arena_reshaped, \
 };
