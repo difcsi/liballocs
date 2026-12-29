@@ -145,5 +145,16 @@ static inline unsigned lifetime_policies_set(struct insert *ins, unsigned flags)
 { return __atomic_fetch_or(lifetime_policies_byte(ins), (unsigned char) (flags << 4), __ATOMIC_ACQ_REL) >> 4; }
 static inline unsigned lifetime_policies_clear(struct insert *ins, unsigned flags)
 { return __atomic_fetch_and(lifetime_policies_byte(ins), (unsigned char) ~(flags << 4), __ATOMIC_ACQ_REL) >> 4; }
+/* Writes 'with' over the insert but for the mask, which keeps its value even if
+ * another thread changes it meanwhile. */
+static inline void insert_write_keeping_policies(struct insert *ins, struct insert with)
+{
+	void *p = ins;
+	unsigned long long *word = (unsigned long long *) p, w, old, mask_bits = 0xfull << 60;
+	__builtin_memcpy(&w, &with, sizeof w);
+	old = __atomic_load_n(word, __ATOMIC_RELAXED);
+	while (!__atomic_compare_exchange_n(word, &old, (w & ~mask_bits) | (old & mask_bits),
+			1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+}
 
 #endif
