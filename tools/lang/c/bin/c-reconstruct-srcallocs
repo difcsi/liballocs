@@ -243,11 +243,11 @@ def find_jobs(object_calls, info, results):
     """A Job for each C unit with calls."""
     calls = {}
     for call in object_calls:
-        sequence = info.sequence_at(call.return_address - 1)
-        if not sequence and call.is_certain():
+        table = info.table_at(call.return_address - 1)
+        if table is not None:
+            calls.setdefault(table, []).append(call)
+        elif call.is_certain() and not info.is_described(call.return_address - 1):
             results.add(call, Answer((), "the debug info doesn't say which function it is in", is_read=False))
-        elif sequence and sequence[0] in info.unit_offsets:
-            calls.setdefault(sequence[0], []).append(call)
         else:
             # it is in another language, or DebugInfo has warned about the unit, or nothing is known about it
             results.others[call] = True
@@ -303,7 +303,8 @@ def main():
             if not os.access(cil, os.X_OK):
                 sys.exit("%s: can't run %s" % (NAME, cil))
             tree = SourceTree(source_dir, folder)
-            tree.paths_by_name, info.ranges, info.jumps     # once for all processes
+            tree.paths_by_name, info.ranges, info.jumps     # once for all processes, like the next
+            info.link_step.units and info.link_step.merged(info, tree)
             life = os.pipe()
             do_jobs(find_jobs(object_calls, info, results), results, lambda job: Worker(job, info, tree, folder, known_files, life))
         finally:

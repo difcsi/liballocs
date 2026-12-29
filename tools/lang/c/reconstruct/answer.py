@@ -164,8 +164,10 @@ class UnitReader:
 
     @functools.cached_property
     def merged(self):
-        """The functions of the unit that gcc may have merged others of it into."""
+        """The functions of the unit that gcc may have merged others into."""
         unit = self.unit
+        if unit.root.offset in self.info.link_step.trees:
+            return self.info.link_step.merged(self.info, self.tree)
         functions = [entry for entry in unit.root.children if entry.tag == "subprogram"]
         defined = {}
         for entry in functions:
@@ -265,7 +267,7 @@ class UnitReader:
 
     def has_allocation(self, call):
         """Whether the line in the source calls an allocation function, as far as can be seen without its macros."""
-        path = self.tree.find(call.frame.file, self.unit.comp_dir)
+        path = call.frame.file and self.tree.find(call.frame.file, self.unit.comp_dir)
         code = self.tree.read(path).code if path else []
         return 1 <= call.frame.line <= len(code) and not allocation_functions().keys().isdisjoint(IDENTIFIER.findall(code[call.frame.line - 1]))
 
@@ -293,7 +295,7 @@ class CallReader:
         self.unit, self.dumpallocs, tree = unit_reader.unit, unit_reader.dumpallocs, unit_reader.tree
         self.line, self.callee, self.functions = call.frame.line, call.callee, unit_reader.functions
         self.call, self.unit_reader = call, unit_reader
-        self.path = tree.find(call.frame.file, self.unit.comp_dir)
+        self.path = call.frame.file and tree.find(call.frame.file, self.unit.comp_dir)
         if not self.path:
             raise Unreadable("the source directory doesn't have the file")
         self.function = self.entry_of(call.frame.function)

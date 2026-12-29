@@ -48,11 +48,12 @@ class CallSites:
 
     def __init__(self, unit):
         self.unit, self.names = unit, {}
-        self.instances = {}     # function name -> the entries of its instances, inlined or not
+        # function name -> the entries of its instances, inlined or not, and of those of its name in other units
+        self.instances = {}
         for entry in unit.entries.values():
             if entry.tag in ("call_site", "GNU_call_site"):
                 self.names[self.address(entry)] = self.names_called(entry)
-            elif entry.tag in ("subprogram", "inlined_subroutine"):
+            elif entry.tag in ("subprogram", "inlined_subroutine") and entry.attributes.get("abstract_origin") not in unit.elsewhere:
                 for name in unit.names_of(entry):
                     self.instances.setdefault(name, []).append(entry)
 
@@ -75,7 +76,12 @@ class CallSites:
             called = reference and int(reference[1], 16)
         else:
             called = entry.attributes.get("abstract_origin")
-        function = self.unit.entries.get(called)
+        if called is None and self.unit.elsewhere and not {"call_target", "GNU_call_site_target"} & entry.attributes.keys():
+            return None     # with -flto, gcc doesn't say so if it is a part of a function that it has split
+        function = self.unit.entries.get(called) or self.unit.elsewhere.get(called)
+        if called in self.unit.elsewhere:
+            for name in self.unit.names_of(function):
+                self.instances.setdefault(name, []).append(function)
         return set() if called is None else function and self.unit.names_of(function) or None
 
     @functools.cached_property
@@ -87,9 +93,11 @@ class CallSites:
 
     def has_place(self, function):
         """Whether it is declared in the source. gcc's own functions, such as __stack_chk_fail, aren't."""
-        while function and "decl_line" not in function.attributes:
-            function = self.unit.entries.get(function.attributes.get("specification", function.attributes.get("abstract_origin")))
-        return function is not None
+        for _ in self.unit.entries:
+            if not function or "decl_line" in function.attributes:
+                return function is not None
+            function = self.unit.referred_function(function)
+        return False
 
     def landmarks(self, function, info, is_file):
         """The Landmarks of a function in the file for which is_file is true."""
@@ -101,14 +109,17 @@ class CallSites:
             for entry in instance.in_scope():
                 if entry.tag == "inlined_subroutine":
                     place, names = (self.unit.files.get(entry.number("call_file")), entry.number("call_line")), self.unit.names_of(entry)
-                elif self.address(entry) if entry.tag in ("call_site", "GNU_call_site") else False:
-                    place, names = info.place_of(self.address(entry) - 1) or (None, None), self.names[self.address(entry)]
+                elif self.is_site(entry):
+                    place, names = info.place_of(self.address(entry) - 1, self.unit) or (None, None), self.names[self.address(entry)]
                 else:
                     continue
                 # a call of itself can be one of the part that gcc has split off
                 if place[1] and is_file(place[0]) and function.name not in (names or ()):
                     found.add(self.call_landmark(place[1], names))
         return {landmark for landmark in found if landmark and landmark.line}
+
+    def is_site(self, entry):
+        return entry.tag in ("call_site", "GNU_call_site") and bool(self.address(entry))
 
     def call_landmark(self, line, names):
         functions = set(allocation_functions())

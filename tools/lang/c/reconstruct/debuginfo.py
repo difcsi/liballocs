@@ -4,6 +4,7 @@ import bisect, functools, hashlib, math, os, re, subprocess, sys
 from collections import Counter
 from typing import NamedTuple
 from binary import Binary
+import linkstep
 from source import IDENTIFIER
 
 TOOLS = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../.."))
@@ -244,6 +245,7 @@ class DebugInfo:
         self.sequences = [(start, end, offset, rows)
             for offset, table in self.tables.items() for start, end, rows in table.sequences]
         self.units = {}
+        self.link_step = linkstep.LinkStep(self.roots, self.tables, self.read_unit, self.read_functions, self.parts_of)
 
     def find_units(self):
         """line table -> unit, for the C units that can be read"""
@@ -255,7 +257,8 @@ class DebugInfo:
                 "these types get none" % self.path, file=sys.stderr)
         roots = self.roots = [root for root in roots if root.tag == "compile_unit"]
         uses = Counter(root.number("stmt_list") for root in roots)
-        units = [root for root in roots if root.number("language") in C_LANGUAGES and root.number("stmt_list") is not None]
+        units = [root for root in roots if root.number("language") in C_LANGUAGES and root.number("stmt_list") is not None
+            and root.name != linkstep.NAME]
         shared = [root for root in units if uses[root.number("stmt_list")] > 1]
         misnamed = [root for root in units if root not in shared and root.number("str_offsets_base") not in (None, FIRST_STRING_OFFSETS)]
         reasons = []
@@ -274,15 +277,28 @@ class DebugInfo:
         covering = [(table, rows) for start, end, table, rows in self.sequences if start <= address < end]
         return covering[0] if len(covering) == 1 else None
 
-    def unit_at(self, address):
-        """The unit with the code at this address. None if there is none, or if it isn't C."""
+    def table_at(self, address):
+        """The line table of the unit that the code at this address was compiled in. None if there is none, or if it isn't C. For a call in an
+        inlined allocation function, it is the unit of what calls that."""
         sequence = self.sequence_at(address)
-        if not sequence or sequence[0] not in self.unit_offsets:
-            return None
-        table = sequence[0]
-        if table not in self.units:
+        table = sequence and sequence[0]
+        if table in self.link_step.units:
+            origins = [origin for origin, _ in self.link_step.frames(table, address) if origin.name not in allocation_functions()]
+            table = self.link_step.table_of(origins[0]) if origins else None
+        return table if table in self.unit_offsets else None
+
+    def is_described(self, address):
+        """Whether the debug info says which function the code at this address is in, whatever its language."""
+        sequence = self.sequence_at(address)
+        return bool(sequence) and (sequence[0] not in self.link_step.units or bool(self.link_step.frames(sequence[0], address)))
+
+    def unit_at(self, address):
+        """The unit with the line table that table_at() gives, or None."""
+        table = self.table_at(address)
+        if table is not None and table not in self.units:
             self.units[table] = Unit(self.read_unit(self.unit_offsets[table]), self.tables[table])
-        return self.units[table]
+            self.link_step.complete(self.units[table])
+        return self.units.get(table)
 
     def unit_from(self, root):
         """The unit with this first entry, or None if it can't be read. It isn't kept."""
@@ -295,7 +311,7 @@ class DebugInfo:
         found = []
         for root in self.roots:
             table, comp_dir = self.tables.get(root.number("stmt_list")), root.attributes.get("comp_dir", "")
-            if table and any(os.path.join(comp_dir, name) == file for name in table.files.values()):
+            if table and root.name != linkstep.NAME and any(os.path.join(comp_dir, name) == file for name in table.files.values()):
                 found.append(root)
         return found
 
@@ -313,10 +329,14 @@ class DebugInfo:
         i = bisect.bisect(rows, (address, math.inf)) - 1
         return rows[i] if i >= 0 else None
 
-    def place_of(self, address):
-        """(file, line) of the code at this address"""
+    def place_of(self, address, unit):
+        """(file, line) of the code at this address in a unit, or None. The part of a function that is hardly ever run can be without lines."""
         row = self.row_at(address)
-        return row and (self.unit_at(address).files.get(row[1]), row[2])
+        if not row:
+            return None
+        table = self.sequence_at(address)[0]
+        files = self.link_step.files_in(unit, table) if table in self.link_step.units else unit.files
+        return files.get(row[1]), row[2]
 
     @functools.cached_property
     def ranges(self):
@@ -359,11 +379,20 @@ class DebugInfo:
             found.setdefault(self.code.jump(self.code.after_landing(address)), []).append(address)
         return found
 
+    def read_functions(self):
+        """The entries of the functions that all units declare or define, without what is in them"""
+        for entry in read_entries(output_of("readelf", "-W", "-wNi", "--dwarf-depth=2", self.path)):
+            if entry.tag == "subprogram" and entry.parent:
+                entry.parent.children.remove(entry)
+                yield entry
+
     def frames(self, address):
         """The function at this address and those it is inlined in, innermost first. Nothing if they aren't in the unit there."""
         unit = self.unit_at(address)
         if not unit:
             return []
+        if self.sequence_at(address)[0] in self.link_step.units:
+            return self.link_frames(address, unit)
         output = [text.rstrip("\n") for text in output_of("addr2line", "-fi", "-e", self.path, hex(address))]
         frames = []
         for function, place in zip(output[::2], output[1::2]):
@@ -373,9 +402,20 @@ class DebugInfo:
             frames.append(Frame(function, known[1], int(known[2])))
         # addr2line may take a removed function, which begins at 0, for what is really there
         places = [(frame.file, frame.line) for frame in frames]
-        is_there = places and places[0] == self.place_of(address) and unit.inlined_calls.issuperset(places[1:]) \
+        is_there = places and places[0] == self.place_of(address, unit) and unit.inlined_calls.issuperset(places[1:]) \
             and unit.has_code_at(frames[-1].function, address)
         return frames if is_there else []
+
+    def link_frames(self, address, unit):
+        """The same for code from the link step. Only the files of this unit are known."""
+        frames, place = [], self.place_of(address, unit)
+        for origin, entry in self.link_step.frames(self.sequence_at(address)[0], address):
+            if not place or not place[1]:
+                return []
+            frames.append(Frame(origin.name, *place))
+            table = self.link_step.table_of(entry)
+            place = self.link_step.files_in(unit, table).get(entry.number("call_file")), entry.number("call_line")
+        return frames
 
 
 class Unit:
@@ -383,6 +423,7 @@ class Unit:
 
     def __init__(self, entries, table):
         self.root, self.entries, self.layouts = entries[0], {e.offset: e for e in entries}, {}
+        self.elsewhere = {}     # offset -> entry, for functions of other units that this one refers to
         self.comp_dir = self.root.attributes.get("comp_dir", "")
         self.files = {number: os.path.join(self.comp_dir, name) for number, name in table.files.items()}
         self.lines = {name: set() for name in self.files.values()}
@@ -403,8 +444,13 @@ class Unit:
 
     def names_of(self, function):
         """Its name and its linkage name. They can be in another entry for the same function."""
-        other = self.entries.get(function.attributes.get("specification", function.attributes.get("abstract_origin")))
+        other = self.referred_function(function)
         return {e.attributes[key] for e in (function, other) if e for key in ("name", "linkage_name") if key in e.attributes}
+
+    def referred_function(self, function):
+        """The entry that says more about a function, or None."""
+        offset = function.attributes.get("specification", function.attributes.get("abstract_origin"))
+        return self.entries.get(offset) or self.elsewhere.get(offset)
 
     def declarations(self):
         """C declarations of everything."""
